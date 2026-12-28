@@ -58,7 +58,7 @@ npm run safari:run
 
 This validates the extension, generates its Xcode container, builds a local macOS app, and opens it. Enable the extension in Safari and allow access to Upwork to use it. Without a configured signing identity or team, the build uses ad-hoc signing and Safari needs **Allow unsigned extensions**. You can instead use your Apple development team or an existing Developer ID Application identity.
 
-See [Safari setup and verification](docs/SAFARI.md) for signing, temporary loading, generated paths, and the browser QA checklist. A successful app build alone does not verify the extension inside Safari.
+See [Safari setup and verification](docs/active/safari.md) for signing, temporary loading, generated paths, and the browser QA checklist. A successful app build alone does not verify the extension inside Safari.
 
 ## Development
 
@@ -119,11 +119,15 @@ Before publishing a release, verify:
 
 ## Project Docs
 
-- [Product goals](docs/PRODUCT_GOALS.md)
-- [MVP requirements and build plan](docs/MVP_REQUIREMENTS.md)
-- [Chrome Web Store release checklist](docs/CHROME_WEB_STORE_RELEASE.md)
-- [Safari setup and verification](docs/SAFARI.md)
-- [Safari App Store release plan and listing draft](docs/APP_STORE_RELEASE.md)
+- [Active focus & priority steering](FOCUS.md)
+- [Engineering & governance rules](AGENTS.md)
+- [Documentation index](docs/README.md)
+- [Product goals](docs/active/product-goals.md)
+- [MVP requirements and build plan (archive)](docs/archive/mvp-requirements.md)
+- [Parked MCP direction](docs/parked/mcp-direction.md)
+- [Chrome Web Store release checklist](docs/active/chrome-web-store-release.md)
+- [Safari setup and verification](docs/active/safari.md)
+- [Safari App Store release plan and listing draft](docs/active/app-store-release.md)
 - [Privacy policy](docs/PRIVACY_POLICY.md)
 
 ## License

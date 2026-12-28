@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    name: Governance, Validate & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && !startsWith(github.ref, 'refs/pull/') && format('refs/pull/{0}/head', github.event.pull_request.number) || '' }}
+          fetch-depth: 0
+
+      - name: Check privacy hygiene
+        run: make check-privacy
+
+      - name: Check test & file-size health
+        run: make check-test-health
+
+      - name: Check incoming commit attribution
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          if [[ -z "${BASE}" || "${BASE}" =~ ^0+$ ]]; then
+            exit 0
+          fi
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${BASE}" 2>/dev/null || true
+          fi
+          if ! git cat-file -e "${TIP}^{commit}" 2>/dev/null; then
+            if [[ -n "${PR_NUMBER}" ]]; then
+              git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head" 2>/dev/null || true
+            fi
+            git cat-file -e "${TIP}^{commit}" 2>/dev/null || git fetch --no-tags origin "${TIP}" 2>/dev/null || true
+          fi
+          make check-attribution
+
+      - name: Check for documentation-only changes
+        id: changes
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/master' && !github.event.forced)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCED_PUSH: ${{ github.event.forced }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: bash
+        run: |
+          if [[ "${EVENT_NAME}" == "push" && "${FORCED_PUSH}" == "true" ]]; then
+            exit 0
+          fi
+          if [[ -z "${BASE_SHA}" || "${BASE_SHA}" =~ ^0+$ ]]; then
+            exit 0
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${BASE_SHA}" 2>/dev/null || exit 0
+          fi
+          if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            if [[ -n "${PR_NUMBER}" ]]; then
+              git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head" 2>/dev/null || true
+            fi
+            git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "${HEAD_SHA}" 2>/dev/null || exit 0
+          fi
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || exit 0
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || exit 0
+
+          head_msg="$(git log -1 --format=%B "$HEAD_SHA")"
+          combined_msg="${head_msg}"$'\n'"${PR_TITLE}"
+          if [[ "$combined_msg" == *"[ci]"* || "$combined_msg" == *"[test]"* || "$combined_msg" == *"[verify]"* ]]; then
+            exit 0
+          fi
+
+          changed="$RUNNER_TEMP/changed-files"
+          diff_range="$BASE_SHA...$HEAD_SHA"
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            diff_range="$BASE_SHA..$HEAD_SHA"
+          fi
+          git diff --name-only --no-renames -z "$diff_range" > "$changed"
+          [[ -s "$changed" ]] || exit 0
+          while IFS= read -r -d '' path; do
+            [[ "$path" =~ ^docs/|^[^/]+\.md$|^.+/(AGENTS|CLAUDE)\.md$ ]] || exit 0
+          done < "$changed"
+
+          echo "docs_only=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        if: steps.changes.outputs.docs_only != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate & run unit tests
+        if: steps.changes.outputs.docs_only != 'true'
+        run: make validate && make test
+
+      - name: Verify Chrome & Safari packaging
+        if: steps.changes.outputs.docs_only != 'true'
+        run: make package-chrome && make package-safari

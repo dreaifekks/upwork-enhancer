@@ -1,4 +1,4 @@
-name: Package Chrome extension
+name: Package Chrome & Safari extensions
 
 on:
   push:
@@ -19,19 +19,33 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Validate, test, and package
-        run: npm run package:extension
+      - name: Run governance checks, validation, and tests
+        run: make check
 
-      - name: Upload packaged zip as workflow artifact
+      - name: Package Chrome and Safari zips
+        run: |
+          npm run package:extension
+          npm run package:safari
+
+      - name: Upload packaged Chrome zip as workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: chrome-extension
           path: dist/chrome/*.zip
           if-no-files-found: error
 
-      - name: Attach packaged zip to GitHub release
+      - name: Upload packaged Safari zip as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: safari-extension
+          path: dist/safari/*.zip
+          if-no-files-found: error
+
+      - name: Attach packaged zips to GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/chrome/*.zip
+          files: |
+            dist/chrome/*.zip
+            dist/safari/*.zip

@@ -51,7 +51,7 @@ The three files in `assets/store/screenshots/` were recaptured on 2026-10-27 fro
 
 Open an Upwork job list, then a job detail. Job cards show a score strip ending with a Boost badge, the top bids in Connects for that job. The review panel shows the same. Boosted bids are read only for cards visible on screen, at most ten lookups a minute, and can be turned off in settings ("Show boosted bids on job cards"). To read them, `boostBridge.js` asks Upwork's own sign-in script, loaded into the Upwork page, to make the request; the extension never reads or stores the Upwork access token. Core scoring works without AI. Optional AI uses an endpoint and key the user supplies.
 
-Safari uses a separate [App Store release plan](APP_STORE_RELEASE.md).
+Safari uses a separate [App Store release plan](app-store-release.md).
 
 ## Before The First Upload
 

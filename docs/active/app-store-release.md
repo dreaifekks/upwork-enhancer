@@ -2,7 +2,7 @@
 
 Prepared on 2026-09-30 for the current shared extension, version `0.1.21`.
 
-Current status observed on 2026-09-30: Xcode Organizer confirms `0.1.21 (1)` as **Uploaded to Apple**, with Intel and Apple Silicon architectures. Both targets use team `ALZ45VUZFN`; the native category is Productivity. App Store Connect now displays `0.1.21` in Prepare for Submission with Build `1` selected and three screenshots present. Encryption compliance is still marked missing. The text fields and reviewer contact fields were empty when inspected. Pricing and review submission have not been verified. Use the [Chinese field-by-field filling guide](APP_STORE_FILLING_GUIDE_ZH.md) for copyable values, encryption guidance, and the remaining privacy/review decisions.
+Current status observed on 2026-09-30: Xcode Organizer confirms `0.1.21 (1)` as **Uploaded to Apple**, with Intel and Apple Silicon architectures. Both targets use team `YOUR_TEAM_ID`; the native category is Productivity. App Store Connect now displays `0.1.21` in Prepare for Submission with Build `1` selected and three screenshots present. Encryption compliance is still marked missing. The text fields and reviewer contact fields were empty when inspected. Pricing and review submission have not been verified. Use the [Chinese field-by-field filling guide](app-store-filling-guide-zh.md) for copyable values, encryption guidance, and the remaining privacy/review decisions.
 
 ## Recommended first release
 

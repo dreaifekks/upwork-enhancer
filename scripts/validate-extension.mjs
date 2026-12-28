@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 
@@ -51,6 +51,8 @@ await collectHtmlAssets(manifest.options_page, jsFiles);
 if (manifest.action && manifest.action.default_popup) {
   await collectHtmlAssets(manifest.action.default_popup, jsFiles);
 }
+await collectJsFiles(resolve(root, "src"), jsFiles);
+await collectJsFiles(resolve(root, "scripts"), jsFiles);
 
 for (const file of jsFiles) {
   const result = spawnSync(process.execPath, ["--check", file], {
@@ -92,6 +94,18 @@ async function collectHtmlAssets(htmlPath, jsFiles) {
 
   for (const match of styleMatches) {
     await assertFile(resolve(htmlDir, match[1]));
+  }
+}
+
+async function collectJsFiles(dir, jsFiles) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = resolve(dir, entry.name);
+    if (entry.isDirectory()) {
+      await collectJsFiles(fullPath, jsFiles);
+    } else if (entry.isFile() && /\.(?:js|mjs)$/.test(entry.name)) {
+      jsFiles.add(fullPath);
+    }
   }
 }
 

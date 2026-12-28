@@ -185,14 +185,4 @@ The remote model API should be OpenAI-compatible so the backend can be swapped l
 
 ## Later MCP Direction
 
-An MCP server can be added after the browser workflow stabilizes.
-
-Potential future MCP tools:
-
-- search reviewed jobs
-- summarize recent decisions
-- compare proposal outcomes
-- generate reusable portfolio snippets
-- sync accepted decisions into a broader job-search workflow
-
-MCP is intentionally not part of the first milestone.
+Moved to **[../parked/mcp-direction.md](../parked/mcp-direction.md)** (parked under [../../FOCUS.md](../../FOCUS.md) until the browser triage workflow stabilizes).
