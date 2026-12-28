@@ -24,15 +24,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-MAX_SRC_JS_READFILESYNC = 16
+MAX_SRC_JS_READFILESYNC = 0
 MAX_PROD_FILE_LINES = 1200
 MAX_TEST_FILE_LINES = 1500
 SOURCE_CHECK_EXTS = (".js", ".mjs", ".cjs")
 
-LEGACY_PROD_FILE_CEILINGS: dict[str, int] = {
-    "src/content/upworkContentScript.js": 2350,
-    "src/content/upworkParser.js": 1280,
-}
+LEGACY_PROD_FILE_CEILINGS: dict[str, int] = {}
 LEGACY_TEST_FILE_CEILINGS: dict[str, int] = {}
 
 # Leading token boundary (`^|[-_.]`) prevents `background-ai` from matching `round-`, while

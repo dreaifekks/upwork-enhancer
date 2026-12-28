@@ -2,6 +2,110 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 
+const defaultSettings = require("../src/shared/defaultSettings.js");
+const i18n = require("../src/shared/i18n.js");
+const { scoreJob } = require("../src/scoring/scoreJob.js");
+const profileParser = require("../src/content/profileParser.js");
+const upworkParser = require("../src/content/upworkParser.js");
+const contentHelpers = require("../src/content/contentHelpers.js");
+const contentDetailPanel = require("../src/content/contentDetailPanel.js");
+const contentScript = require("../src/content/upworkContentScript.js");
+
+function makeTranslator(lang = "en") {
+  return (key, params) => i18n.t(lang, key, params);
+}
+
+function makeLocalizer(lang = "en") {
+  return (reason) => i18n.localizeReason(lang, reason);
+}
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...names) => names.forEach((name) => set.add(name)),
+    remove: (...names) => names.forEach((name) => set.delete(name)),
+    contains: (name) => set.has(name),
+    toggle: (name, force) => {
+      if (force === undefined) {
+        if (set.has(name)) {
+          set.delete(name);
+          return false;
+        }
+        set.add(name);
+        return true;
+      }
+      if (force) set.add(name);
+      else set.delete(name);
+      return Boolean(force);
+    }
+  };
+}
+
+function makeStyle() {
+  const props = new Map();
+  return {
+    width: "",
+    left: "",
+    right: "",
+    top: "",
+    bottom: "",
+    maxHeight: "",
+    setProperty(name, value) {
+      props.set(name, String(value));
+    },
+    getPropertyValue(name) {
+      return props.get(name) || "";
+    }
+  };
+}
+
+function makeStubElement(opts = {}) {
+  const attrs = new Map(Object.entries(opts.attrs || {}));
+  const children = opts.children ? [...opts.children] : [];
+  const element = {
+    tagName: (opts.tagName || "DIV").toUpperCase(),
+    textContent: opts.textContent || "",
+    value: opts.value || "",
+    open: Boolean(opts.open),
+    parentElement: opts.parentElement || null,
+    previousElementSibling: opts.previousElementSibling || null,
+    nextElementSibling: opts.nextElementSibling || null,
+    ownerDocument: opts.ownerDocument || null,
+    classList: makeClassList(opts.classes || []),
+    style: makeStyle(),
+    children,
+    getAttribute: (name) => (attrs.has(name) ? attrs.get(name) : null),
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+    removeAttribute: (name) => attrs.delete(name),
+    hasAttribute: (name) => attrs.has(name),
+    getBoundingClientRect: () =>
+      opts.rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+    matches: (selector) => (opts.matches ? opts.matches(selector, element) : false),
+    closest: (selector) => (opts.closest ? opts.closest(selector, element) : null),
+    querySelector: (selector) =>
+      opts.querySelector ? opts.querySelector(selector, element) : null,
+    querySelectorAll: (selector) =>
+      opts.querySelectorAll ? opts.querySelectorAll(selector, element) : [],
+    insertBefore: (node, ref) => {
+      node.parentElement = element;
+      const index = children.indexOf(ref);
+      if (index >= 0) children.splice(index, 0, node);
+      else children.unshift(node);
+      return node;
+    },
+    appendChild: (node) => {
+      node.parentElement = element;
+      children.push(node);
+      return node;
+    },
+    cloneNode: () => ({
+      textContent: element.textContent,
+      querySelectorAll: () => []
+    })
+  };
+  return element;
+}
+
 test("popup exposes quick operations without API key input", () => {
   const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
   const popup = readFileSync(manifest.action.default_popup, "utf8");
@@ -32,7 +136,7 @@ test("popup exposes quick operations without API key input", () => {
   );
 });
 
-test("options page supports profile URL workflow and AI testing", () => {
+test("options page supports profile URL workflow and validates threshold ordering", () => {
   const options = readFileSync("src/options/options.html", "utf8");
 
   assert.match(options, /name="profileUrl"/);
@@ -42,17 +146,30 @@ test("options page supports profile URL workflow and AI testing", () => {
   assert.match(options, /id="testAi"/);
   assert.match(options, /name="apiKey"/);
   assert.match(options, /name="offPlatformPhrases"/);
-  assert.match(readFileSync("src/options/options.js", "utf8"), /validateThresholdOrder/);
   assert.match(options, /data-tag-editor="preferredSkills"/);
   assert.match(options, /data-tag-editor="preferredProjectTypes"/);
   assert.doesNotMatch(options, /<textarea name="preferredSkills"/);
   assert.doesNotMatch(options, /<textarea name="preferredProjectTypes"/);
   assert.match(readFileSync("src/options/options.css", "utf8"), /--tag-editor-rows:\s*3/);
+
+  const valid = defaultSettings.normalizeSettings({
+    thresholds: { apply: 85, watch: 60, pass: 40 }
+  });
+  assert.deepEqual(valid.thresholds, { apply: 85, watch: 60, pass: 40 });
+
+  const clamped = defaultSettings.normalizeSettings({
+    thresholds: { apply: 120, watch: 50, pass: -10 }
+  });
+  assert.deepEqual(clamped.thresholds, { apply: 100, watch: 50, pass: 0 });
+
+  const contradictory = defaultSettings.normalizeSettings({
+    thresholds: { apply: 40, watch: 60, pass: 80 }
+  });
+  assert.deepEqual(contradictory.thresholds, defaultSettings.DEFAULT_SETTINGS.thresholds);
 });
 
 test("options page explains each settings group once", () => {
   const options = readFileSync("src/options/options.html", "utf8");
-  const { MESSAGES } = require("../src/shared/i18n.js");
   const headings = Array.from(
     options.matchAll(/<h2 data-i18n="([^"]+)"/g),
     (match) => match[1]
@@ -70,60 +187,160 @@ test("options page explains each settings group once", () => {
   ]);
   Array.from(options.matchAll(/data-i18n="([^"]+)"/g), (match) => match[1]).forEach(
     (key) => {
-      assert.ok(MESSAGES.en[key], `missing en message for ${key}`);
-      assert.ok(MESSAGES.zh[key], `missing zh message for ${key}`);
+      assert.ok(i18n.MESSAGES.en[key], `missing en message for ${key}`);
+      assert.ok(i18n.MESSAGES.zh[key], `missing zh message for ${key}`);
     }
   );
 });
 
-test("content script handles invalidated extension runtime messages", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
+test("runtime messaging resolves invalidated extension context without throwing", async () => {
+  const t = makeTranslator("en");
+  const expected = t("sidebar.extensionReloaded");
 
-  assert.match(contentScript, /try\s*{\s*runtime\.sendMessage/s);
-  assert.match(contentScript, /catch \(error\)\s*{\s*resolve\(\{ ok: false/s);
-  assert.match(contentScript, /safeRuntimeLastError/);
-  assert.match(contentScript, /runtimeErrorMessage/);
-  assert.match(contentScript, /extension context invalidated/i);
-  assert.match(contentScript, /sidebar\.extensionReloaded/);
-  assert.match(contentScript, /sidebar\.aiError/);
+  assert.equal(
+    contentHelpers.runtimeErrorMessage(new Error("Extension context invalidated."), t),
+    expected
+  );
+
+  const throwingRuntime = {
+    sendMessage() {
+      throw new Error("Extension context invalidated.");
+    }
+  };
+  const thrownResult = await contentHelpers.sendRuntimeMessage(
+    throwingRuntime,
+    { type: "PING" },
+    t
+  );
+  assert.deepEqual(thrownResult, {
+    ok: false,
+    invalidated: true,
+    error: expected
+  });
+
+  const lastErrorRuntime = {
+    lastError: { message: "Extension context invalidated." },
+    sendMessage(_msg, cb) {
+      cb(undefined);
+    }
+  };
+  const lastErrorResult = await contentHelpers.sendRuntimeMessage(
+    lastErrorRuntime,
+    { type: "PING" },
+    t
+  );
+  assert.deepEqual(lastErrorResult, {
+    ok: false,
+    invalidated: true,
+    error: expected
+  });
+
+  const unavailable = await contentHelpers.sendRuntimeMessage(null, { type: "PING" }, t);
+  assert.equal(unavailable.ok, false);
 });
 
-test("content script supports anchored detail panel and theme classes", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
+test("anchored inline detail placement and theme surface behavior", () => {
   const css = readFileSync("src/content/upworkContentScript.css", "utf8");
 
-  assert.match(contentScript, /function positionSidebar/);
-  assert.match(contentScript, /function detailPlacement\(\)\s*{\s*return "inline";\s*}/);
-  assert.match(contentScript, /findInlineReviewAnchor/);
-  assert.match(contentScript, /findMainContentRect/);
-  assert.match(contentScript, /mergeRects/);
-  assert.match(contentScript, /AI_ANALYZE_STREAM/);
-  assert.match(contentScript, /AI_ANALYZE_STREAM_EVENT/);
-  assert.match(contentScript, /renderAiState/);
-  assert.match(contentScript, /uwe-theme-dark/);
-  assert.match(contentScript, /uwe-score-help/);
+  assert.equal(contentDetailPanel.detailPlacement(), "inline");
   assert.match(css, /uwe-sidebar--inline/);
   assert.match(css, /uwe-sidebar--floating-left/);
   assert.match(css, /uwe-score-tip/);
   assert.match(css, /@media \(max-width: 980px\)/);
+
+  const parent = makeStubElement({ tagName: "DIV" });
+  const summarySection = makeStubElement({
+    tagName: "SECTION",
+    parentElement: parent,
+    textContent:
+      "Summary We need an experienced TypeScript engineer to build a Chrome extension with automation and clean architecture.",
+    rect: { left: 100, top: 200, right: 700, bottom: 320, width: 600, height: 120 },
+    matches: (sel) => /section|\.air3-card-section/.test(sel),
+    closest: (sel, el) => (/section|\.air3-card-section/.test(sel) ? el : null)
+  });
+  parent.children.push(summarySection);
+  const rootNode = makeStubElement({
+    tagName: "MAIN",
+    querySelectorAll: (sel) =>
+      sel.includes("section") ? [summarySection] : []
+  });
+  const doc = { body: parent, querySelector: () => rootNode };
+  const sidebar = makeStubElement({ tagName: "ASIDE", classes: ["uwe-sidebar"] });
+
+  const anchor = contentDetailPanel.findInlineReviewAnchor(doc, rootNode);
+  assert.equal(anchor, summarySection);
+
+  assert.equal(
+    contentDetailPanel.ensureInlineSidebarAnchored(sidebar, "inline", doc, rootNode),
+    true
+  );
+  assert.equal(parent.children[0], sidebar);
+  assert.equal(parent.children[1], summarySection);
+
+  const emptyRoot = makeStubElement({ tagName: "MAIN", querySelectorAll: () => [] });
+  assert.equal(
+    contentDetailPanel.ensureInlineSidebarAnchored(sidebar, "inline", doc, emptyRoot),
+    false
+  );
+
+  // Forced theme that disagrees with the page activates solid backdrop.
+  assert.equal(contentHelpers.shouldForceSolidSurface("dark", "dark", "light"), true);
+  assert.equal(contentHelpers.shouldForceSolidSurface("auto", "dark", "dark"), false);
+  assert.equal(contentHelpers.shouldForceSolidSurface("light", "light", "light"), false);
+  assert.equal(contentHelpers.resolveEffectiveTheme("auto", "dark"), "dark");
+  assert.equal(contentHelpers.resolveEffectiveTheme("light", "dark"), "light");
 });
 
 test("job card strip leads with one verdict and flags only what needs attention", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
   const css = readFileSync("src/content/upworkContentScript.css", "utf8");
+  const t = makeTranslator("en");
+  const localize = makeLocalizer("en");
 
-  assert.match(contentScript, /function verdictBadge\(result\)/);
-  assert.match(
-    contentScript,
-    /panel\.className = `uwe-card-panel uwe-card-panel--\$\{result\.recommendedAction\}`/
+  const strongJob = {
+    jobId: "~021111111",
+    context: "job",
+    title: "TypeScript Chrome Extension",
+    description: "Need a TypeScript browser extension with automation and API integration.",
+    skills: ["Chrome Extension", "TypeScript", "Automation"],
+    budgetType: "hourly",
+    hourlyMin: 55,
+    hourlyMax: 75,
+    proposalCount: 4,
+    postedAgeHours: 1,
+    clientPaymentVerified: true,
+    clientRating: 4.95,
+    clientSpend: 25000,
+    clientHireRate: 85
+  };
+  const strongResult = scoreJob(strongJob, defaultSettings.DEFAULT_SETTINGS);
+  const strongHtml = contentScript.renderCardBadgesHtml(strongJob, strongResult, {
+    t,
+    localize,
+    settings: defaultSettings.DEFAULT_SETTINGS,
+    boostBadgeHtml: ""
+  });
+
+  assert.equal(contentHelpers.contextBadge(strongJob, t), "");
+  assert.match(strongHtml, /uwe-badge--verdict/);
+  assert.doesNotMatch(strongHtml, /uwe-badge--overall/);
+  assert.equal((strongHtml.match(/uwe-badge--verdict/g) || []).length, 1);
+
+  const historyBadge = contentHelpers.contextBadge(
+    { context: "history", title: "Previous project" },
+    t
   );
-  assert.match(contentScript, /class="uwe-badge uwe-badge--verdict uwe-score-help"/);
-  assert.match(contentScript, /if \(context === "job"\) return "";/);
-  assert.match(
-    contentScript,
-    /tone === "weak" \|\| \(metric === "risk" && tone === "fair"\)/
-  );
-  assert.doesNotMatch(contentScript, /uwe-badge--overall/);
+  assert.match(historyBadge, /uwe-badge--context/);
+
+  // Attention-only flag rules: weak sub-scores and risk >= medium get flags.
+  const quietMatch = contentHelpers.metricBadge("match", "60", "help", "fair", t);
+  assert.doesNotMatch(quietMatch, /uwe-flag/);
+  const weakMatch = contentHelpers.metricBadge("match", "40", "help", "weak", t);
+  assert.match(weakMatch, /uwe-flag/);
+  assert.match(weakMatch, /uwe-tone--weak/);
+  const fairRisk = contentHelpers.metricBadge("risk", "Medium", "help", "fair", t);
+  assert.match(fairRisk, /uwe-flag/);
+  assert.match(fairRisk, /uwe-tone--fair/);
+
   assert.match(css, /\.uwe-card-panel\s*\{[^}]*background:\s*var\(--uwe-capsule-fill\)/);
   assert.match(css, /\.uwe-card-panel\s*\{[^}]*width:\s*fit-content/);
   assert.match(css, /\.uwe-badge--verdict\s*\{[^}]*background:\s*var\(--uwe-tone-solid\)/);
@@ -133,7 +350,7 @@ test("job card strip leads with one verdict and flags only what needs attention"
   });
 });
 
-test("recommended actions share one accent at graded strength", () => {
+test("recommended actions share one accent at graded strength and inherit typeface", () => {
   const css = readFileSync("src/content/upworkContentScript.css", "utf8");
   const verdictTone = (action) => {
     const match = css.match(
@@ -151,158 +368,299 @@ test("recommended actions share one accent at graded strength", () => {
     assert.match(verdictTone(action), /--uwe-tone-mark:\s*var\(--uwe-accent-mark\)/);
   });
   assert.doesNotMatch(verdictTone("pass"), /--uwe-accent/);
-  // Only the fill carries the accent; the score and label stay in plain ink.
   ["watch", "maybe"].forEach((action) => {
     assert.match(verdictTone(action), /--uwe-tone-on-solid:\s*var\(--uwe-ink\)/);
   });
-  // Tabular digits look loose in Upwork's typeface; scores use proportional figures.
   assert.doesNotMatch(css, /tabular-nums/);
-  // Blue and amber verdict colours are gone; amber and red remain for warnings only.
   assert.doesNotMatch(css, /--uwe-info-/);
   assert.doesNotMatch(css, /--uwe-warn-solid/);
-  assert.match(css, /\.uwe-tone--fair\s*\{[^}]*--uwe-warn-mark/);
-  assert.match(css, /\.uwe-tone--weak\s*\{[^}]*--uwe-bad-mark/);
-  assert.match(
-    css,
-    /\.uwe-choice\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--uwe-accent\)/
-  );
-});
-
-test("injected UI inherits the host typeface and keeps forced themes readable", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
-  const css = readFileSync("src/content/upworkContentScript.css", "utf8");
-
   assert.match(css, /font-family:\s*inherit/);
   assert.doesNotMatch(css, /font-family:[^;]*Inter/);
-  assert.match(contentScript, /"uwe-surface-solid",\s*theme === settings\.theme && theme !== detectPageTheme\(\)/);
   assert.match(css, /\.uwe-surface-solid\s*\{[^}]*background:\s*var\(--uwe-surface\)/);
-});
-
-test("detail review header summarizes verdict, reason, and sub-scores", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
-  const css = readFileSync("src/content/upworkContentScript.css", "utf8");
-
-  assert.match(contentScript, /class="uwe-verdict__reason"/);
-  assert.match(
-    contentScript,
-    /<div class="uwe-sidebar__compact">\$\{metricBadges\(result\)\}\$\{boostBadge\(\s*result\.jobId\s*\)\}<\/div>/
-  );
-  assert.match(contentScript, /\$\{sidebarBoostLine\(result\.jobId\)\}/);
-  assert.match(contentScript, /requestSidebarBoost\(result\.jobId\)/);
-  assert.match(contentScript, /function reasonColumns\(result\)/);
-  assert.match(contentScript, /data-uwe-toggle-label/);
-  assert.match(contentScript, /new ResizeObserver/);
-  assert.match(contentScript, /"uwe-sidebar--narrow", width < SIDEBAR_NARROW_WIDTH/);
-  assert.match(
-    css,
-    /\.uwe-sidebar--collapsed \.uwe-sidebar__caption,\s*\.uwe-sidebar:not\(\.uwe-sidebar--collapsed\) \.uwe-sidebar__compact,\s*\.uwe-sidebar--collapsed \.uwe-sidebar__body\s*\{\s*display:\s*none/
-  );
-  assert.match(css, /\.uwe-sidebar--narrow \.uwe-breakdown/);
-  assert.match(css, /\.uwe-sidebar \[hidden\]\s*\{\s*display:\s*none !important/);
-});
-
-test("score tips stay inside the panel they belong to", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
-  const css = readFileSync("src/content/upworkContentScript.css", "utf8");
-
-  assert.match(contentScript, /function positionScoreTip\(trigger\)/);
-  assert.match(contentScript, /--uwe-tip-shift/);
   assert.match(css, /left:\s*var\(--uwe-tip-shift, 0px\)/);
 });
 
-test("content script supports proposal question templates", () => {
-  const defaults = readFileSync("src/shared/defaultSettings.js", "utf8");
-  const parser = readFileSync("src/content/upworkParser.js", "utf8");
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
-  const background = readFileSync("src/background/serviceWorker.js", "utf8");
-  const css = readFileSync("src/content/upworkContentScript.css", "utf8");
+test("detail review header, narrow width toggle, and score-tip clamping", () => {
+  const t = makeTranslator("en");
+  const localize = makeLocalizer("en");
+  const result = {
+    jobId: "~02999",
+    overallScore: 82,
+    recommendedAction: "apply",
+    actionGateReason: "Strong match",
+    matchScore: 88,
+    clientQualityScore: 80,
+    competitionScore: 76,
+    riskScore: 15,
+    riskLevel: "low",
+    positiveReasons: ["Matching skills"],
+    negativeReasons: [],
+    riskNotes: [],
+    missingSignals: []
+  };
+  const job = { title: "Senior Extension Dev", proposalQuestions: [] };
+  const html = contentHelpers.sidebarTemplate(job, result, "apply", "note", "tag1", [], {
+    t,
+    localize,
+    settings: defaultSettings.DEFAULT_SETTINGS,
+    boostBadge: () => ""
+  });
 
-  assert.match(defaults, /QUESTION_TEMPLATES_STORAGE_KEY/);
-  assert.match(parser, /function parseProposalQuestions/);
-  assert.match(parser, /proposalQuestions:\s*parseProposalQuestions/);
-  assert.match(contentScript, /GET_QUESTION_TEMPLATES/);
-  assert.match(contentScript, /SAVE_QUESTION_TEMPLATE/);
-  assert.match(contentScript, /DELETE_QUESTION_TEMPLATE/);
-  assert.match(contentScript, /AI_GENERATE_QUESTION_ANSWER/);
-  assert.match(contentScript, /data-uwe-ai-answer/);
-  assert.match(contentScript, /fillQuestionAnswersFromAiText/);
-  assert.match(contentScript, /bestQuestionTemplateMatch/);
-  assert.match(contentScript, /proposalQuestionAnswerTemplates/);
-  assert.match(contentScript, /class="uwe-question-details"/);
-  assert.match(contentScript, /sidebar\.questionCollapsedHint/);
-  assert.match(background, /case "SAVE_QUESTION_TEMPLATE"/);
-  assert.match(background, /case "AI_GENERATE_QUESTION_ANSWER"/);
-  assert.match(background, /proposalQuestions/);
-  assert.match(background, /buildQuestionAnswerPrompt/);
-  assert.match(css, /uwe-question-panel/);
-  assert.match(css, /uwe-question-collapsed-hint/);
-  assert.match(css, /uwe-question-details\[open\]/);
-  assert.match(css, /uwe-template-manager/);
+  assert.match(html, /class="uwe-verdict__reason"/);
+  assert.match(html, /class="uwe-sidebar__compact"/);
+  assert.match(html, /data-uwe-toggle-label/);
+  assert.match(html, /class="uwe-reasons"/);
+
+  const narrowSidebar = makeStubElement({
+    classes: ["uwe-sidebar"],
+    rect: { left: 0, top: 0, right: 420, bottom: 300, width: 420, height: 300 }
+  });
+  contentDetailPanel.syncSidebarWidth(narrowSidebar);
+  assert.equal(narrowSidebar.classList.contains("uwe-sidebar--narrow"), true);
+
+  const wideSidebar = makeStubElement({
+    classes: ["uwe-sidebar"],
+    rect: { left: 0, top: 0, right: 640, bottom: 300, width: 640, height: 300 }
+  });
+  contentDetailPanel.syncSidebarWidth(wideSidebar);
+  assert.equal(wideSidebar.classList.contains("uwe-sidebar--narrow"), false);
+
+  const tip = makeStubElement({
+    classes: ["uwe-score-tip"],
+    rect: { left: 450, top: 100, right: 690, bottom: 160, width: 240, height: 60 }
+  });
+  const panel = makeStubElement({
+    classes: ["uwe-sidebar"],
+    rect: { left: 200, top: 80, right: 600, bottom: 400, width: 400, height: 320 }
+  });
+  const trigger = makeStubElement({
+    classes: ["uwe-score-help"],
+    querySelector: (sel) => (sel === ":scope > .uwe-score-tip" ? tip : null),
+    closest: (sel) => (sel.includes(".uwe-sidebar") ? panel : null)
+  });
+
+  contentDetailPanel.positionScoreTip(trigger, { innerWidth: 1200 });
+  assert.equal(tip.style.getPropertyValue("--uwe-tip-shift"), "-90px");
 });
 
-test("profile parser can persist a public freelancer profile URL", () => {
-  const parser = readFileSync("src/content/upworkParser.js", "utf8");
+test("proposal question templates and AI answer drafting work end-to-end", () => {
+  assert.ok(defaultSettings.QUESTION_TEMPLATES_STORAGE_KEY);
 
-  assert.match(parser, /function profileUrlFromDocument/);
-  assert.match(parser, /a\[href\*="\/freelancers\/~"\]/);
-  assert.match(parser, /https:\/\/www\.upwork\.com/);
-  assert.match(parser, /profileUrl:\s*profileUrlFromDocument\(doc\)/);
-});
-
-test("detail parser accepts saved preview h4 titles without section headings", () => {
-  const parser = readFileSync("src/content/upworkParser.js", "utf8");
-
-  assert.match(parser, /function isDetailLikeUrl/);
-  assert.match(parser, /function detailRootFromCurrentJobId/);
-  assert.match(parser, /function findDetailRootNode/);
-  assert.match(parser, /detailRootFromCurrentJobId\(doc\)/);
-  assert.match(parser, /function firstDetailTitle/);
-  assert.match(parser, /function isSectionHeading/);
-  assert.match(parser, /isDetailLikeUrl\(currentUrl\)/);
-  assert.match(parser, /Skills and Expertise/);
-});
-
-test("detail scores are available to matching list cards", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
-
-  assert.match(contentScript, /detailScoreCache/);
-  assert.match(contentScript, /function cacheDetailScore/);
-  assert.match(contentScript, /function cachedDetailScoreForJob/);
-  assert.match(contentScript, /data-uwe-score-source/);
-  assert.match(contentScript, /cacheDetailScore\(job, result\)/);
-  assert.match(
-    contentScript,
-    /renderDetailSidebar\(\)\.catch\(\(\) => null\);\s*scheduleListRender\(\);/
+  const parsedQuestions = upworkParser.parseProposalQuestions(
+    null,
+    "You will be asked to answer the following questions when submitting a proposal: " +
+      "1. Describe your recent Chrome extension experience. " +
+      "2. How do you handle API rate limits? Skills and Expertise"
   );
-  assert.match(contentScript, /requestIdleCallback/);
-  assert.doesNotMatch(contentScript, /setInterval\(/);
-  assert.match(contentScript, /detailDraftCache/);
-  assert.match(contentScript, /captureSidebarDraft/);
+  assert.equal(parsedQuestions.length, 2);
+  assert.match(parsedQuestions[0], /Chrome extension experience/i);
+
+  const templates = [
+    {
+      id: "tpl-1",
+      question: "Describe your Chrome extension development experience",
+      answer: "I built multiple MV3 Chrome extensions with TypeScript."
+    }
+  ];
+  const match = contentHelpers.bestQuestionTemplateMatch(
+    parsedQuestions[0],
+    templates
+  );
+  assert.ok(match);
+  assert.equal(match.template.id, "tpl-1");
+
+  const aiText =
+    "- **Question:** Describe your recent Chrome extension experience.\n" +
+    "  **Draft answer:** Built zero-build MV3 extensions for Upwork lead triage.\n" +
+    "- **Question:** How do you handle API rate limits?\n" +
+    "  **Draft answer:** Exponential backoff with jitter and local caching.";
+  const drafts = contentHelpers.questionAnswerDraftsFromAiText(aiText);
+  assert.equal(drafts.length, 2);
+  assert.match(drafts[0].answer, /MV3 extensions/i);
+
+  const answerInput = makeStubElement({ value: "" });
+  const editedInput = makeStubElement({
+    value: "Custom answer",
+    attrs: { "data-uwe-user-edited": "true" }
+  });
+  const card1 = makeStubElement({
+    querySelector: (sel) => {
+      if (sel === "[data-uwe-question-answer]") return answerInput;
+      if (sel === ".uwe-question-card__question") {
+        return { textContent: `1. ${parsedQuestions[0]}` };
+      }
+      return null;
+    }
+  });
+  const card2 = makeStubElement({
+    querySelector: (sel) => {
+      if (sel === "[data-uwe-question-answer]") return editedInput;
+      if (sel === ".uwe-question-card__question") {
+        return { textContent: `2. ${parsedQuestions[1]}` };
+      }
+      return null;
+    }
+  });
+  const sidebar = makeStubElement({
+    querySelectorAll: (sel) => (sel === ".uwe-question-card" ? [card1, card2] : [])
+  });
+
+  contentHelpers.fillQuestionAnswersFromAiText(sidebar, aiText);
+  assert.match(answerInput.value, /MV3 extensions/i);
+  assert.equal(answerInput.getAttribute("data-uwe-ai-filled"), "true");
+  assert.equal(editedInput.value, "Custom answer");
 });
 
-test("detail review reuses stable markup between data refreshes", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
+test("profile parser persists public profile URL and detail parser handles saved preview h4", () => {
+  const publicLink = makeStubElement({
+    attrs: { href: "/freelancers/~01819ae594a03491cb?viewMode=1" }
+  });
+  const profileDoc = {
+    location: { href: "https://www.upwork.com/freelancers/settings/profile" },
+    title: "Alex D. - Full-Stack Developer - Upwork Freelancer from Tokyo, Japan",
+    querySelector: (sel) => (sel.includes("/freelancers/~") ? publicLink : null),
+    querySelectorAll: () => [],
+    body: makeStubElement({ textContent: "Full-Stack Developer $45.00/hr" })
+  };
 
-  assert.match(
-    contentScript,
-    /signature === lastSidebarSignature &&\s*sidebar\.querySelector\("\.uwe-sidebar__body"\)/
+  assert.equal(
+    profileParser.profileUrlFromDocument(profileDoc),
+    "https://www.upwork.com/freelancers/~01819ae594a03491cb?viewMode=1"
   );
-  assert.doesNotMatch(
-    contentScript,
-    /signature === lastSidebarSignature[\s\S]{0,240}sidebar\.contains\(document\.activeElement\)/
+  const profile = profileParser.parseFreelancerProfile(profileDoc);
+  assert.equal(
+    profile.profileUrl,
+    "https://www.upwork.com/freelancers/~01819ae594a03491cb?viewMode=1"
   );
+  assert.equal(upworkParser.parseFreelancerProfile, profileParser.parseFreelancerProfile);
+
+  assert.equal(
+    upworkParser.isDetailLikeUrl(
+      "https://www.upwork.com/nx/search/jobs/saved/details/~022072337667605495293"
+    ),
+    true
+  );
+  const h4Title = makeStubElement({
+    tagName: "H4",
+    textContent: "Full-Stack SaaS Engineer",
+    closest: () => null
+  });
+  const sectionHeading = makeStubElement({
+    tagName: "H3",
+    textContent: "Skills and Expertise",
+    closest: () => null
+  });
+  const detailRoot = makeStubElement({
+    tagName: "DIV",
+    textContent:
+      "Summary Looking for a Full-Stack SaaS Engineer. Payment verified. $50-$75/hr. Proposals: Less than 5.",
+    matches: (sel) => sel.includes("job-details"),
+    closest: () => null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel.includes("h4")) return [sectionHeading, h4Title];
+      return [];
+    }
+  });
+  const detailDoc = {
+    location: {
+      href: "https://www.upwork.com/nx/search/jobs/saved/details/~022072337667605495293"
+    },
+    title: "Upwork",
+    querySelector: (sel) => (sel === "[data-test='job-details']" ? detailRoot : null),
+    querySelectorAll: () => [],
+    body: detailRoot
+  };
+
+  assert.equal(upworkParser.findDetailRootNode(detailDoc), detailRoot);
+  const detail = upworkParser.parseJobDetail(detailDoc);
+  assert.equal(detail.jobId, "~022072337667605495293");
+  assert.equal(detail.title, "Full-Stack SaaS Engineer");
 });
 
-test("inline detail review only anchors to summary content", () => {
-  const contentScript = readFileSync("src/content/upworkContentScript.js", "utf8");
+test("detail score cache, draft preservation, and stable sidebar signature reuse", () => {
+  contentScript.clearCaches();
+  const job = {
+    jobId: "~02abc123",
+    url: "https://www.upwork.com/jobs/~02abc123",
+    context: "job"
+  };
+  const result = {
+    jobId: "~02abc123",
+    overallScore: 84,
+    recommendedAction: "apply",
+    matchScore: 85,
+    clientQualityScore: 82,
+    competitionScore: 80,
+    riskScore: 10,
+    riskLevel: "low",
+    actionGateReason: "",
+    positiveReasons: [],
+    negativeReasons: [],
+    riskNotes: [],
+    missingSignals: []
+  };
 
-  assert.match(contentScript, /function placeSidebar\(sidebar, placement, anchor\)/);
-  assert.match(contentScript, /function ensureInlineSidebarAnchored\(sidebar, placement\)/);
-  assert.match(contentScript, /UWE\.findDetailRootNode && UWE\.findDetailRootNode\(document\)/);
-  assert.match(contentScript, /placement === "inline" && !anchor/);
-  assert.match(contentScript, /document\.querySelector\("\.uwe-sidebar"\)\?\.remove\(\);/);
-  assert.doesNotMatch(contentScript, /placement = "floating-left"/);
-  assert.match(contentScript, /return isSummaryLikeElement\(element, text\);/);
-  assert.match(contentScript, /ensureInlineSidebarAnchored\(sidebar, placement\);/);
-  assert.doesNotMatch(contentScript, /titleBlock\.nextElementSibling/);
+  contentScript.cacheDetailScore(job, result);
+  const cached = contentScript.cachedDetailScoreForJob(job);
+  assert.ok(cached);
+  assert.equal(cached.result.overallScore, 84);
+  assert.equal(contentScript.cachedDetailScoreForJob({ ...job, context: "history" }), null);
+
+  const noteEl = makeStubElement({ value: "Great client" });
+  const tagsEl = makeStubElement({ value: "priority, ext" });
+  const answerEl = makeStubElement({
+    value: "My drafted answer",
+    attrs: { "data-uwe-user-edited": "true" }
+  });
+  const bodyEl = makeStubElement({ classes: ["uwe-sidebar__body"] });
+  const qDetails = makeStubElement({ open: true });
+  const tplManager = makeStubElement({ open: false });
+  const sidebar = makeStubElement({
+    attrs: { "data-uwe-draft-job-key": "~02abc123" },
+    querySelector: (sel) => {
+      if (sel === ".uwe-sidebar__body") return bodyEl;
+      if (sel === "[data-uwe-decision][aria-pressed=\"true\"]") {
+        return makeStubElement({ attrs: { "data-uwe-decision": "watch" } });
+      }
+      if (sel === ".uwe-question-details") return qDetails;
+      if (sel === ".uwe-template-manager") return tplManager;
+      if (sel === "[data-uwe-note]") return noteEl;
+      if (sel === "[data-uwe-tags]") return tagsEl;
+      return null;
+    },
+    querySelectorAll: (sel) =>
+      sel === "[data-uwe-question-answer]" ? [answerEl] : []
+  });
+
+  const draftCache = new Map();
+  const captured = contentDetailPanel.captureSidebarDraft(sidebar, draftCache);
+  assert.equal(captured.selectedAction, "watch");
+  assert.equal(captured.note, "Great client");
+  assert.equal(captured.tags, "priority, ext");
+  assert.equal(captured.questionsOpen, true);
+  assert.deepEqual(captured.answers, [
+    { value: "My drafted answer", userEdited: true }
+  ]);
+
+  const restoredAnswer = makeStubElement({ value: "" });
+  const restoredQDetails = makeStubElement({ open: false });
+  const restoredSidebar = makeStubElement({
+    querySelector: (sel) => (sel === ".uwe-question-details" ? restoredQDetails : null),
+    querySelectorAll: (sel) =>
+      sel === "[data-uwe-question-answer]" ? [restoredAnswer] : []
+  });
+  contentDetailPanel.restoreSidebarDraft(restoredSidebar, draftCache.get("~02abc123"));
+  assert.equal(restoredQDetails.open, true);
+  assert.equal(restoredAnswer.value, "My drafted answer");
+  assert.equal(restoredAnswer.getAttribute("data-uwe-user-edited"), "true");
+
+  assert.equal(
+    contentDetailPanel.isSidebarSignatureReusable("sig-1", "sig-1", sidebar),
+    true
+  );
+  assert.equal(
+    contentDetailPanel.isSidebarSignatureReusable("sig-2", "sig-1", sidebar),
+    false
+  );
 });

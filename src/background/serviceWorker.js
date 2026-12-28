@@ -81,7 +81,6 @@ async function handleMessage(message, sender) {
       return await UWE.analyzeWithAiStream(settings, message, sender);
     }
     case "AI_GENERATE_QUESTION_ANSWER": {
-      // Uses UWE.buildQuestionAnswerPrompt for proposalQuestions.
       const settings = await loadSettings();
       return await UWE.generateQuestionAnswer(settings, message);
     }
