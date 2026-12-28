@@ -1,8 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
-const { resolve } = require("node:path");
-const vm = require("node:vm");
+const { createServiceWorker, streamResponse } = require("./support/serviceWorkerHarness.js");
 
 const API_KEY_FIELD = "api" + "Key";
 const AUTH_SCHEME = "Bear" + "er";
@@ -910,124 +908,146 @@ test("AI prompt carries boosted bids and extra job signals", async () => {
   assert.match(prompt, /whether boosting is worth it/);
 });
 
-function streamResponse(chunks) {
-  const encoder = new TextEncoder();
-  return {
-    ok: true,
-    body: {
-      getReader() {
-        let index = 0;
-        return {
-          async read() {
-            if (index >= chunks.length) {
-              return { done: true };
-            }
-            const value = encoder.encode(chunks[index]);
-            index += 1;
-            return { done: false, value };
-          }
+test("profilePreferences derives deduplicated skills and project types", () => {
+  const {
+    derivePreferredSkills,
+    derivePreferredProjectTypes,
+    uniqueList
+  } = require("../src/shared/defaultSettings.js") &&
+    require("../src/background/profilePreferences.js");
+
+  assert.deepEqual(uniqueList(["React", " react ", "", "Node.js", "NODE.JS"]), [
+    "React",
+    "Node.js"
+  ]);
+  const profile = {
+    title: "Senior Chrome Extension & AI Developer",
+    overview: "Builds React, TypeScript, and OpenAI RAG chatbots.",
+    skills: ["React", "react", "Playwright"],
+    portfolio: [{ title: "Workflow automation dashboard", skills: ["FastAPI"] }]
+  };
+  const skills = derivePreferredSkills(profile);
+  const projectTypes = derivePreferredProjectTypes(profile);
+  assert.ok(skills.includes("React"));
+  assert.equal(skills.filter((item) => item.toLowerCase() === "react").length, 1);
+  assert.ok(skills.includes("Browser Extension"));
+  assert.ok(skills.includes("FastAPI"));
+  assert.ok(projectTypes.includes("browser extension"));
+  assert.ok(projectTypes.includes("ai integration"));
+});
+
+test("tagEditor handles add, dedupe, remove, and row step calculation", () => {
+  const {
+    computeVisibleTagEditorRows,
+    createTagEditors
+  } = require("../src/shared/tagEditor.js");
+
+  assert.equal(computeVisibleTagEditorRows(0), 3);
+  assert.equal(computeVisibleTagEditorRows(1), 3);
+  assert.equal(computeVisibleTagEditorRows(3), 3);
+  assert.equal(computeVisibleTagEditorRows(4), 6);
+
+  function makeElement(tag = "div") {
+    const listeners = new Map();
+    const classes = new Set();
+    const attrs = new Map();
+    let textValue = "";
+    const el = {
+      tagName: tag.toUpperCase(),
+      value: "",
+      get textContent() {
+        return textValue;
+      },
+      set textContent(next) {
+        textValue = String(next == null ? "" : next);
+        if (textValue === "") this.children = [];
+      },
+      children: [],
+      offsetParent: {},
+      offsetTop: 0,
+      className: "",
+      style: {
+        vars: {},
+        setProperty(k, v) {
+          this.vars[k] = v;
+        }
+      },
+      classList: {
+        add(c) {
+          classes.add(c);
+        },
+        has(c) {
+          return classes.has(c);
+        }
+      },
+      setAttribute(k, v) {
+        attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return attrs.get(k);
+      },
+      addEventListener(type, fn) {
+        const arr = listeners.get(type) || [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+      dispatch(type, event = {}) {
+        const full = {
+          preventDefault() {},
+          stopPropagation() {},
+          ...event
         };
+        (listeners.get(type) || []).forEach((fn) => fn(full));
+      },
+      focus() {},
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+      querySelector(sel) {
+        if (sel === "[data-tag-list]") return list;
+        if (sel === "[data-tag-input]") return input;
+        return null;
       }
+    };
+    return el;
+  }
+
+  const hidden = makeElement("input");
+  const list = makeElement("div");
+  const input = makeElement("input");
+  const editor = makeElement("div");
+  editor.setAttribute("data-tag-editor", "preferredSkills");
+
+  const doc = {
+    querySelectorAll(sel) {
+      return sel === "[data-tag-editor]" ? [editor] : [];
     },
-    async json() {
-      return { choices: [{ message: { content: chunks.join("") } }] };
-    }
-  };
-}
-
-function createServiceWorker({
-  initialStore = {},
-  fetchImpl,
-  tabQueryImpl,
-  tabSendMessageImpl
-} = {}) {
-  const store = { ...initialStore };
-  const storageAccessLevels = [];
-  const backgroundDir = resolve("src/background");
-  let messageListener = null;
-
-  const context = {
-    AbortController,
-    TextDecoder,
-    URL,
-    clearTimeout,
-    console,
-    fetch: fetchImpl || (async () => ({ ok: false, async text() { return ""; } })),
-    setTimeout,
-    chrome: {
-      action: {
-        onClicked: {
-          addListener() {}
-        }
-      },
-      runtime: {
-        id: "upwork-enhancer-test",
-        getURL(path = "") {
-          return `chrome-extension://upwork-enhancer-test/${String(path).replace(/^\//, "")}`;
-        },
-        onMessage: {
-          addListener(listener) {
-            messageListener = listener;
-          }
-        },
-        openOptionsPage() {}
-      },
-      storage: {
-        local: {
-          setAccessLevel({ accessLevel }) {
-            storageAccessLevels.push(accessLevel);
-            return Promise.resolve();
-          },
-          async get(key) {
-            return { [key]: store[key] };
-          },
-          async set(next) {
-            Object.assign(store, next);
-          }
-        }
-      },
-      tabs: {
-        async query(query) {
-          if (tabQueryImpl) {
-            return tabQueryImpl(query);
-          }
-          return [];
-        },
-        async sendMessage(tabId, message, options) {
-          if (tabSendMessageImpl) {
-            return tabSendMessageImpl(tabId, message, options);
-          }
-          return null;
-        }
-      }
-    }
-  };
-  context.self = context;
-  context.globalThis = context;
-  context.importScripts = (...paths) => {
-    for (const path of paths) {
-      const absolute = resolve(backgroundDir, path);
-      vm.runInContext(readFileSync(absolute, "utf8"), vmContext, {
-        filename: absolute
-      });
+    createElement(tag) {
+      return makeElement(tag);
     }
   };
 
-  const vmContext = vm.createContext(context);
-  const serviceWorkerPath = resolve(backgroundDir, "serviceWorker.js");
-  vm.runInContext(readFileSync(serviceWorkerPath, "utf8"), vmContext, {
-    filename: serviceWorkerPath
+  const controller = createTagEditors({
+    resolveHidden: (name) => (name === "preferredSkills" ? hidden : null),
+    doc,
+    schedulerRoot: {}
   });
+  controller.init();
+  controller.setValue("preferredSkills", ["React", "Node.js"]);
+  assert.equal(hidden.value, "React\nNode.js");
+  assert.equal(list.children.length, 2);
+  assert.equal(editor.style.vars["--tag-editor-rows"], "3");
 
-  assert.ok(messageListener, "service worker registered a message listener");
+  // Dedupe on commit (case-insensitive) and add comma-separated tags
+  input.value = "react, Python, TypeScript";
+  input.dispatch("input");
+  controller.sync();
+  assert.equal(hidden.value, "React\nNode.js\nPython\nTypeScript");
+  assert.equal(list.children.length, 4);
 
-  return {
-    store,
-    storageAccessLevels,
-    send(message, sender = {}) {
-      return new Promise((resolveResponse) => {
-        messageListener(message, sender, resolveResponse);
-      });
-    }
-  };
-}
+  // Remove the second tag ("Node.js") via remove button click
+  const removeBtn = list.children[1].children[1];
+  removeBtn.dispatch("click");
+  assert.equal(hidden.value, "React\nPython\nTypeScript");
+  assert.equal(list.children.length, 3);
+});

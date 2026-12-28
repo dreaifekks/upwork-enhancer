@@ -1,5 +1,8 @@
 (function attachOptions(root) {
   const UWE = root.UpworkEnhancer;
+  if (typeof document === "undefined") {
+    return;
+  }
   const form = document.getElementById("settingsForm");
   const status = document.getElementById("status");
   const resetDefaults = document.getElementById("resetDefaults");
@@ -13,8 +16,10 @@
   const fetchModels = document.getElementById("fetchModels");
   const apiModelSelect = document.getElementById("apiModelSelect");
   const MODEL_CACHE_KEY = "uwe_ai_models_v1";
-  const tagEditors = new Map();
-  const TAG_EDITOR_ROW_STEP = 3;
+
+  const tagEditors = UWE.createTagEditors({
+    resolveHidden: (name) => form.elements[name]
+  });
 
   let settings = UWE.normalizeSettings(UWE.DEFAULT_SETTINGS);
 
@@ -23,7 +28,7 @@
   });
 
   async function init() {
-    initTagEditors();
+    tagEditors.init();
     settings = await loadSettings();
     populateForm(settings);
     applyLanguage(settings.language);
@@ -220,11 +225,11 @@
     form.elements.showBoostBids.checked = next.showBoostBids !== false;
     form.elements.profileSummary.value = next.profileSummary || "";
     form.elements.profileUrl.value = next.profileUrl || "";
-    setTagEditorValue("preferredSkills", next.preferredSkills);
-    setTagEditorValue("avoidedSkills", next.avoidedSkills);
-    setTagEditorValue("preferredProjectTypes", next.preferredProjectTypes);
-    setTagEditorValue("blacklistedPhrases", next.blacklistedPhrases);
-    setTagEditorValue("offPlatformPhrases", next.offPlatformPhrases);
+    tagEditors.setValue("preferredSkills", next.preferredSkills);
+    tagEditors.setValue("avoidedSkills", next.avoidedSkills);
+    tagEditors.setValue("preferredProjectTypes", next.preferredProjectTypes);
+    tagEditors.setValue("blacklistedPhrases", next.blacklistedPhrases);
+    tagEditors.setValue("offPlatformPhrases", next.offPlatformPhrases);
     form.elements.minimumHourlyRate.value = next.minimumHourlyRate;
     form.elements.minimumFixedBudget.value = next.minimumFixedBudget;
     form.elements.weightMatch.value = roundWeight(next.weights.match);
@@ -242,7 +247,7 @@
   }
 
   function readForm() {
-    syncTagEditors();
+    tagEditors.sync();
     const current = new FormData(form);
     return UWE.normalizeSettings({
       language: current.get("language"),
@@ -300,173 +305,6 @@
     setStatus(message);
     apply.reportValidity();
     return false;
-  }
-
-  function initTagEditors() {
-    document.querySelectorAll("[data-tag-editor]").forEach((editor) => {
-      const name = editor.getAttribute("data-tag-editor");
-      const list = editor.querySelector("[data-tag-list]");
-      const input = editor.querySelector("[data-tag-input]");
-      const hidden = form.elements[name];
-      if (!name || !list || !input || !hidden) return;
-
-      const state = {
-        name,
-        editor,
-        list,
-        input,
-        hidden,
-        values: [],
-        pendingBackspaceDelete: false
-      };
-      tagEditors.set(name, state);
-
-      editor.addEventListener("click", () => input.focus());
-      input.addEventListener("keydown", (event) =>
-        handleTagInputKeydown(event, state)
-      );
-      input.addEventListener("input", () => handleTagInput(state));
-      input.addEventListener("blur", () => commitTagInput(state));
-    });
-  }
-
-  function handleTagInputKeydown(event, state) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      commitTagInput(state);
-      return;
-    }
-
-    if (event.key === "," || event.key === "\uFF0C") {
-      event.preventDefault();
-      commitTagInput(state);
-      return;
-    }
-
-    if (event.key === "Backspace" && !state.input.value) {
-      if (!state.values.length) return;
-      event.preventDefault();
-      if (state.pendingBackspaceDelete) {
-        state.values.pop();
-        state.pendingBackspaceDelete = false;
-      } else {
-        state.pendingBackspaceDelete = true;
-      }
-      renderTagEditor(state);
-      return;
-    }
-
-    state.pendingBackspaceDelete = false;
-    renderTagEditor(state);
-  }
-
-  function handleTagInput(state) {
-    state.pendingBackspaceDelete = false;
-    if (!/[\n,\uFF0C]/.test(state.input.value)) {
-      renderTagEditor(state);
-      return;
-    }
-
-    const parts = state.input.value.split(/[\n,\uFF0C]/);
-    parts.slice(0, -1).forEach((part) => addTag(state, part));
-    state.input.value = parts[parts.length - 1] || "";
-    renderTagEditor(state);
-  }
-
-  function commitTagInput(state) {
-    addTag(state, state.input.value);
-    state.input.value = "";
-    state.pendingBackspaceDelete = false;
-    renderTagEditor(state);
-  }
-
-  function addTag(state, value) {
-    const tag = String(value || "").trim();
-    if (!tag) return;
-    const exists = state.values.some(
-      (item) => item.toLowerCase() === tag.toLowerCase()
-    );
-    if (!exists) state.values.push(tag);
-  }
-
-  function removeTag(state, index) {
-    state.values.splice(index, 1);
-    state.pendingBackspaceDelete = false;
-    renderTagEditor(state);
-    state.input.focus();
-  }
-
-  function setTagEditorValue(name, values) {
-    const state = tagEditors.get(name);
-    if (!state) {
-      if (form.elements[name]) {
-        form.elements[name].value = UWE.arrayFromValue(values).join("\n");
-      }
-      return;
-    }
-    state.values = UWE.arrayFromValue(values);
-    state.input.value = "";
-    state.pendingBackspaceDelete = false;
-    renderTagEditor(state);
-  }
-
-  function syncTagEditors() {
-    tagEditors.forEach((state) => {
-      commitTagInput(state);
-    });
-  }
-
-  function renderTagEditor(state) {
-    state.hidden.value = state.values.join("\n");
-    state.list.textContent = "";
-    state.values.forEach((value, index) => {
-      const tag = document.createElement("span");
-      tag.className = "tag-editor__tag";
-      if (
-        state.pendingBackspaceDelete &&
-        index === state.values.length - 1 &&
-        !state.input.value
-      ) {
-        tag.classList.add("is-pending-delete");
-      }
-
-      const label = document.createElement("span");
-      label.className = "tag-editor__label";
-      label.textContent = value;
-
-      const remove = document.createElement("button");
-      remove.className = "tag-editor__remove";
-      remove.type = "button";
-      remove.setAttribute("aria-label", `Remove ${value}`);
-      remove.textContent = "×";
-      remove.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        removeTag(state, index);
-      });
-
-      tag.append(label, remove);
-      state.list.append(tag);
-    });
-    scheduleTagEditorRows(state);
-  }
-
-  function scheduleTagEditorRows(state) {
-    const schedule = root.requestAnimationFrame || root.setTimeout;
-    schedule(() => updateTagEditorRows(state), 0);
-  }
-
-  function updateTagEditorRows(state) {
-    const items = [...Array.from(state.list.children), state.input];
-    const rowTops = new Set(
-      items
-        .filter((item) => item && item.offsetParent !== null)
-        .map((item) => Math.round(item.offsetTop))
-    );
-    const neededRows = Math.max(TAG_EDITOR_ROW_STEP, rowTops.size || 1);
-    const visibleRows =
-      Math.ceil(neededRows / TAG_EDITOR_ROW_STEP) * TAG_EDITOR_ROW_STEP;
-    state.editor.style.setProperty("--tag-editor-rows", String(visibleRows));
   }
 
   // Call this directly from a click handler: Chrome only shows the
