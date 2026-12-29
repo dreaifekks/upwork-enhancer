@@ -163,6 +163,38 @@ h2 {
   gap: 12px;
 }
 
+.collapse-controls {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.check-field {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.check-field input {
+  flex: none;
+  width: 15px;
+  min-height: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-solid);
+}
+
+.collapse-controls__threshold {
+  display: grid;
+  grid-template-columns: 1fr 84px;
+  gap: 8px;
+  align-items: center;
+}
+
 input,
 select,
 textarea {

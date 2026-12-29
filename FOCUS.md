@@ -4,10 +4,9 @@ Zero-build, zero-runtime-dependency Manifest V3 browser extension (`dreaifekks/u
 
 ## `Now` — High-Signal Opportunity Triage (Primary Focus)
 
-- **Deterministic local scoring**: Fast, explainable badges (`Apply`, `Watch`, `Maybe`, `Pass`) and detail review panel breakdowns computed locally without requiring AI.
+- **Deterministic local scoring & client intelligence**: Fast, explainable badges (`Apply`, `Watch`, `Maybe`, `Pass`), 5-dimension client fingerprint & empirical paid-rate calibration (`src/scoring/clientSignals.js` + `src/content/clientHistoryParser.js`), Boost ROI timing tiers, and a two-stage model-saving AI funnel.
 - **Boosted-bid visibility**: Page-level boosted-bid reads (`src/content/boostBridge.js` + `src/content/boostBids.js`) capped at 10 lookups per minute and toggleable in settings.
-- **Workflow ergonomics**: Find Work feed filter memory (`src/content/feedFilterMemory.js`), screening-question drafting templates, and English/Chinese UI parity.
-- **Upcoming triage signals**: Client hiring-velocity, open-job zombie-rate, and Boost-ROI timing signals — keep scoring and parsing modular so new signals land as clean sibling modules rather than growing monoliths.
+- **Workflow ergonomics**: Find Work feed filter memory (`src/content/feedFilterMemory.js`), experimental low-score feed card auto-collapse, screening-question drafting templates, and English/Chinese UI parity.
 
 ## `Keep` — Preserved Seams (Maintain, Do Not Over-Engineer)
 

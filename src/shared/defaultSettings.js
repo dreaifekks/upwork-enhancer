@@ -9,6 +9,8 @@
     language: "en",
     theme: "auto",
     showBoostBids: true,
+    experimentalAutoCollapse: false,
+    autoCollapseThreshold: 58,
     profileSummary: "",
     profileUrl: "",
     profileUpdatedAt: "",
@@ -193,6 +195,13 @@
       : clone(defaults);
   }
 
+  function normalizeAutoCollapseThreshold(value, fallback) {
+    if (value === null || value === undefined || value === "") return fallback;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(30, Math.min(85, Math.round(parsed)));
+  }
+
   function normalizeSettings(input) {
     const defaults = clone(DEFAULT_SETTINGS);
     const source = input && typeof input === "object" ? input : {};
@@ -209,6 +218,13 @@
       showBoostBids: has("showBoostBids")
         ? Boolean(source.showBoostBids)
         : defaults.showBoostBids,
+      experimentalAutoCollapse: has("experimentalAutoCollapse")
+        ? Boolean(source.experimentalAutoCollapse)
+        : defaults.experimentalAutoCollapse,
+      autoCollapseThreshold: normalizeAutoCollapseThreshold(
+        source.autoCollapseThreshold,
+        defaults.autoCollapseThreshold
+      ),
       profileSummary: String(source.profileSummary || ""),
       profileUrl: normalizeProfileUrl(source.profileUrl),
       profileUpdatedAt: String(source.profileUpdatedAt || ""),

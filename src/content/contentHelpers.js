@@ -661,6 +661,37 @@
     `;
   }
 
+  function clientSignalsApi() {
+    if (namespace.buildClientIntelItems) return namespace;
+    if (typeof module !== "undefined" && module.exports && typeof require === "function") {
+      return require("../scoring/clientSignals.js");
+    }
+    return namespace;
+  }
+
+  function clientIntelSection(result, boostTactic, tFn) {
+    const intel = result && result.clientIntel;
+    if (!intel && !boostTactic) return "";
+    const translate = typeof tFn === "function" ? tFn : defaultTranslator;
+    const signals = clientSignalsApi();
+    const items = signals.buildClientIntelItems
+      ? signals.buildClientIntelItems(intel, boostTactic, translate)
+      : [];
+    if (!items.length) return "";
+    const rows = items.map((item) => {
+      const toneClass = item.tone ? ` uwe-tone--${item.tone}` : "";
+      const detailHtml = item.detail
+        ? `<span class="uwe-client-intel__meta">${escapeHtml(item.detail)}</span>`
+        : "";
+      return `<div class="uwe-client-intel__item${toneClass}"><span class="uwe-client-intel__label">${escapeHtml(
+        item.label
+      )}</span><strong class="uwe-client-intel__value">${escapeHtml(item.value)}</strong>${detailHtml}</div>`;
+    });
+    return `<section class="uwe-client-intel" aria-label="${escapeHtml(
+      translate("intel.heading")
+    )}">${rows.join("")}</section>`;
+  }
+
   function sidebarTemplate(
     job,
     result,
@@ -678,9 +709,29 @@
     const helpFn = options.scoreHelp || ((metric, res) => scoreHelp(metric, res, activeSettings, translate));
     const boostHtml = typeof options.boostBadge === "function" ? options.boostBadge(result.jobId) : "";
     const boostLine = boostHtml ? `<div class="uwe-sidebar__boost">${boostHtml}</div>` : "";
+    const boostTactic = options.boostTactic || null;
+    const clientIntelHtml = clientIntelSection(result, boostTactic, translate);
     const action = result.recommendedAction;
     const actionLabel = translate(`action.${action}`);
     const reason = verdictReason(result, localize);
+    const aiGated =
+      action === "pass" || Boolean(boostTactic && boostTactic.tactic === "late_locked");
+    const aiButtonHtml = `<button class="uwe-btn uwe-btn--secondary" type="button" data-uwe-ai ${
+      apiConfigured ? "" : "disabled"
+    }>${escapeHtml(
+      apiConfigured ? translate("sidebar.ai") : translate("sidebar.aiUnavailable")
+    )}</button>`;
+    const aiOutputHtml = `<button class="uwe-ai-toggle" type="button" data-uwe-ai-toggle aria-expanded="true" hidden>
+            <span data-uwe-ai-toggle-label>${escapeHtml(translate("sidebar.aiCollapse"))}</span>
+            <i class="uwe-ai-toggle__chevron" aria-hidden="true"></i>
+          </button>
+          <div class="uwe-ai-result" data-uwe-ai-result hidden></div>`;
+    const aiBlockHtml = aiGated
+      ? `<details class="uwe-ai-funnel" data-uwe-ai-gate${options.aiGateOpen ? " open" : ""}>
+            <summary>${escapeHtml(translate("sidebar.aiGateSummary"))}${icon("chevron")}</summary>
+            <div class="uwe-ai-funnel__body">${aiButtonHtml}${aiOutputHtml}</div>
+          </details>`
+      : aiOutputHtml;
 
     return `
       <div class="uwe-sidebar__header" role="group" aria-label="${escapeHtml(
@@ -749,6 +800,7 @@
           )}
         </section>
         ${boostLine}
+        ${clientIntelHtml}
         ${reasonColumns(result, { t: translate, localize })}
         ${proposalQuestionsSection(job, templates, { t: translate, apiConfigured })}
         <section class="uwe-section uwe-decision">
@@ -777,20 +829,10 @@
             <button class="uwe-btn uwe-btn--primary" type="button" data-uwe-save>${escapeHtml(
               translate("sidebar.save")
             )}</button>
-            <button class="uwe-btn uwe-btn--secondary" type="button" data-uwe-ai ${
-              apiConfigured ? "" : "disabled"
-            }>${escapeHtml(
-              apiConfigured
-                ? translate("sidebar.ai")
-                : translate("sidebar.aiUnavailable")
-            )}</button>
+            ${aiGated ? "" : aiButtonHtml}
             <div class="uwe-status" data-uwe-status role="status" aria-live="polite"></div>
           </div>
-          <button class="uwe-ai-toggle" type="button" data-uwe-ai-toggle aria-expanded="true" hidden>
-            <span data-uwe-ai-toggle-label>${escapeHtml(translate("sidebar.aiCollapse"))}</span>
-            <i class="uwe-ai-toggle__chevron" aria-hidden="true"></i>
-          </button>
-          <div class="uwe-ai-result" data-uwe-ai-result hidden></div>
+          ${aiBlockHtml}
         </section>
       </div>
     `;
@@ -961,13 +1003,25 @@
     });
   }
 
-  function compactJobForAi(job, templates) {
+  function compactJobForAi(job, templates, result, boostTactic) {
     const proposalQuestions = proposalQuestionsOf(job);
+    const rawDesc = String((job && job.description) || "");
+    const tailIdx = rawDesc.search(
+      /\b(?:client['’]?s\s+recent\s+history|other\s+open\s+jobs\s+by\s+this\s+client)\b/i
+    );
+    const cleanDesc = (tailIdx > 0 ? rawDesc.slice(0, tailIdx) : rawDesc)
+      .trim()
+      .slice(0, 3600);
+    const signals = clientSignalsApi();
+    const clientIntel =
+      signals.summarizeClientIntelForAi && (result || boostTactic)
+        ? signals.summarizeClientIntelForAi(result && result.clientIntel, boostTactic)
+        : (result && result.clientIntel) || (job && job.clientIntel) || null;
     return {
       jobId: job.jobId,
       url: job.url,
       title: job.title,
-      description: String(job.description || "").slice(0, 3600),
+      description: cleanDesc,
       skills: Array.isArray(job.skills) ? job.skills.slice(0, 24) : [],
       proposalQuestions,
       proposalQuestionAnswerTemplates: matchedQuestionTemplatesForAi(
@@ -988,12 +1042,20 @@
       clientSpend: job.clientSpend,
       clientHireRate: job.clientHireRate,
       clientAverageHourlyRate: job.clientAverageHourlyRate,
+      clientOpenJobs: job.clientOpenJobs,
       clientReviewCount: job.clientReviewCount,
       countryOrTimezone: job.countryOrTimezone,
       postedAge: job.postedAge,
       postedAgeHours: job.postedAgeHours,
+      lastViewedByClient: job.lastViewedByClient,
+      lastViewedHours: job.lastViewedHours,
       interviewCount: job.interviewCount,
-      inviteCount: job.inviteCount
+      inviteCount: job.inviteCount,
+      unansweredInviteCount: job.unansweredInviteCount,
+      hiredCount: job.hiredCount,
+      shortlistedCount: job.shortlistedCount,
+      archivedCount: job.archivedCount,
+      ...(clientIntel ? { clientIntel } : {})
     };
   }
 
@@ -1049,6 +1111,7 @@
     templateEditor,
     proposalQuestionCard,
     proposalQuestionsSection,
+    clientIntelSection,
     sidebarTemplate,
     aiJobKey,
     stemQuestionToken,

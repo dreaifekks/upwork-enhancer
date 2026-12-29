@@ -114,6 +114,8 @@ test("popup exposes quick operations without API key input", () => {
   assert.equal(manifest.action.default_popup, "src/popup/popup.html");
   assert.match(popup, /id="language"/);
   assert.match(popup, /id="theme"/);
+  assert.match(popup, /id="experimentalAutoCollapse"/);
+  assert.match(popup, /id="autoCollapseThreshold"/);
   assert.match(popup, /id="openProfile"/);
   assert.match(popup, /id="importProfile"/);
   assert.match(popup, /id="testAi"/);
@@ -134,6 +136,12 @@ test("popup exposes quick operations without API key input", () => {
     popup,
     /<footer class="popup-footer">[\s\S]*id="status"[\s\S]*id="save"[\s\S]*<\/footer>/
   );
+  Array.from(popup.matchAll(/data-i18n="([^"]+)"/g), (match) => match[1]).forEach(
+    (key) => {
+      assert.ok(i18n.MESSAGES.en[key], `missing en popup message for ${key}`);
+      assert.ok(i18n.MESSAGES.zh[key], `missing zh popup message for ${key}`);
+    }
+  );
 });
 
 test("options page supports profile URL workflow and validates threshold ordering", () => {
@@ -141,6 +149,8 @@ test("options page supports profile URL workflow and validates threshold orderin
 
   assert.match(options, /name="profileUrl"/);
   assert.match(options, /name="theme"/);
+  assert.match(options, /name="experimentalAutoCollapse"/);
+  assert.match(options, /name="autoCollapseThreshold"/);
   assert.match(options, /id="openProfile"/);
   assert.match(options, /id="importProfile"/);
   assert.match(options, /id="testAi"/);

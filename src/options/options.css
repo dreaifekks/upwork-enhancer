@@ -157,6 +157,13 @@ p {
   accent-color: var(--accent-solid);
 }
 
+.field-help {
+  margin: -6px 0 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .settings-actions {
   display: flex;
   flex-wrap: wrap;

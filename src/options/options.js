@@ -223,6 +223,10 @@
     form.elements.language.value = next.language;
     form.elements.theme.value = next.theme || "auto";
     form.elements.showBoostBids.checked = next.showBoostBids !== false;
+    form.elements.experimentalAutoCollapse.checked = Boolean(
+      next.experimentalAutoCollapse
+    );
+    form.elements.autoCollapseThreshold.value = next.autoCollapseThreshold;
     form.elements.profileSummary.value = next.profileSummary || "";
     form.elements.profileUrl.value = next.profileUrl || "";
     tagEditors.setValue("preferredSkills", next.preferredSkills);
@@ -253,6 +257,8 @@
       language: current.get("language"),
       theme: current.get("theme"),
       showBoostBids: Boolean(current.get("showBoostBids")),
+      experimentalAutoCollapse: Boolean(current.get("experimentalAutoCollapse")),
+      autoCollapseThreshold: current.get("autoCollapseThreshold"),
       profileSummary: current.get("profileSummary"),
       profileUrl: current.get("profileUrl"),
       profileUpdatedAt: settings.profileUpdatedAt,

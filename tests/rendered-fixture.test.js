@@ -66,6 +66,8 @@ test("renders score context labels for job cards and client history", (t) => {
       result.stdout,
       /class="uwe-job-title">Chrome extension to qualify Upwork leads - Web Development</
     );
+    assert.match(result.stdout, /class="uwe-client-intel"/);
+    assert.match(result.stdout, /Direct Founder/);
     assert.match(result.stdout, /data-uwe-ai(=""|) disabled(=""|)/);
     assert.doesNotMatch(result.stdout, />Job<\/span>/);
     assert.match(

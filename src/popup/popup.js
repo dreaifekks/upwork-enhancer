@@ -7,6 +7,8 @@
     avoidedSkills: document.getElementById("avoidedSkills"),
     minimumHourlyRate: document.getElementById("minimumHourlyRate"),
     minimumFixedBudget: document.getElementById("minimumFixedBudget"),
+    experimentalAutoCollapse: document.getElementById("experimentalAutoCollapse"),
+    autoCollapseThreshold: document.getElementById("autoCollapseThreshold"),
     profileStatus: document.getElementById("profileStatus"),
     aiStatus: document.getElementById("aiStatus"),
     status: document.getElementById("status"),
@@ -43,6 +45,23 @@
     controls.theme.addEventListener("change", async () => {
       applyTheme(controls.theme.value);
       await savePatch({ theme: controls.theme.value }, false);
+    });
+
+    controls.experimentalAutoCollapse.addEventListener("change", async () => {
+      await savePatch(
+        {
+          experimentalAutoCollapse: controls.experimentalAutoCollapse.checked,
+          autoCollapseThreshold: controls.autoCollapseThreshold.value
+        },
+        false
+      );
+    });
+
+    controls.autoCollapseThreshold.addEventListener("change", async () => {
+      await savePatch(
+        { autoCollapseThreshold: controls.autoCollapseThreshold.value },
+        false
+      );
     });
 
     controls.save.addEventListener("click", async () => {
@@ -114,6 +133,10 @@
     tagEditors.setValue("avoidedSkills", settings.avoidedSkills);
     controls.minimumHourlyRate.value = settings.minimumHourlyRate;
     controls.minimumFixedBudget.value = settings.minimumFixedBudget;
+    controls.experimentalAutoCollapse.checked = Boolean(
+      settings.experimentalAutoCollapse
+    );
+    controls.autoCollapseThreshold.value = settings.autoCollapseThreshold;
     applyLanguage(settings.language);
     applyTheme(settings.theme);
     renderProfileStatus();
@@ -128,7 +151,9 @@
       preferredSkills: controls.preferredSkills.value,
       avoidedSkills: controls.avoidedSkills.value,
       minimumHourlyRate: controls.minimumHourlyRate.value,
-      minimumFixedBudget: controls.minimumFixedBudget.value
+      minimumFixedBudget: controls.minimumFixedBudget.value,
+      experimentalAutoCollapse: controls.experimentalAutoCollapse.checked,
+      autoCollapseThreshold: controls.autoCollapseThreshold.value
     };
   }
 

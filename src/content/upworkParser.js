@@ -691,6 +691,9 @@
     const budget = parseBudgetSignal(text, { context });
     const proposalSignal = parseProposalSignal(text);
     const clientPaymentVerified = parsePaymentVerification(text);
+    const aboutSignals = clientHistoryApi.parseClientAboutSignals
+      ? clientHistoryApi.parseClientAboutSignals(null, text)
+      : { clientAverageHourlyRate: null, clientOpenJobs: null };
 
     return {
       jobId:
@@ -722,7 +725,8 @@
       clientReviewCount: parseCount("reviews?", text),
       clientSpend: parseClientSpend(text),
       clientHireRate: parseHireRate(text),
-      clientAverageHourlyRate: null,
+      clientAverageHourlyRate: aboutSignals.clientAverageHourlyRate,
+      clientOpenJobs: aboutSignals.clientOpenJobs,
       countryOrTimezone: ""
     };
   }
@@ -934,9 +938,14 @@
       documentTitle ||
       firstText(rootNode, ['[data-cy*="job-title"]']);
     const fields = commonFields(rootNode, currentUrl, "", "job");
+    const jobId = extractJobIdFromUrl(currentUrl) || fields.jobId;
+    const detailSignals = clientHistoryApi.parseClientDetailSignals
+      ? clientHistoryApi.parseClientDetailSignals(rootNode, fields.description, jobId)
+      : {};
     return {
       ...fields,
-      jobId: extractJobIdFromUrl(currentUrl) || fields.jobId,
+      ...detailSignals,
+      jobId,
       url: currentUrl || fields.url,
       title: title || "Untitled job",
       source: "detail",
@@ -1014,12 +1023,23 @@
     "proposalCountIsOpenEnded",
     "interviewCount",
     "inviteCount",
+    "unansweredInviteCount",
+    "lastViewedByClient",
+    "lastViewedHours",
+    "hiredCount",
+    "shortlistedCount",
+    "archivedCount",
+    "proposalsOpened",
+    "proposalsUnopened",
     "clientPaymentVerified",
     "clientRating",
     "clientReviewCount",
     "clientSpend",
     "clientHireRate",
     "clientAverageHourlyRate",
+    "clientOpenJobs",
+    "clientHistory",
+    "otherOpenJobs",
     "countryOrTimezone"
   ];
 
@@ -1044,6 +1064,19 @@
     });
     return merged;
   }
+
+  const clientHistoryApi =
+    typeof module !== "undefined" &&
+    module.exports &&
+    typeof require === "function"
+      ? require("./clientHistoryParser.js")
+      : {
+          parseClientAboutSignals: namespace.parseClientAboutSignals,
+          parseJobActivitySignals: namespace.parseJobActivitySignals,
+          parseClientHistoryEntries: namespace.parseClientHistoryEntries,
+          parseOtherOpenJobs: namespace.parseOtherOpenJobs,
+          parseClientDetailSignals: namespace.parseClientDetailSignals
+        };
 
   const profileApi =
     typeof module !== "undefined" &&

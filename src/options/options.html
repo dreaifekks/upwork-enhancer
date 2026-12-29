@@ -285,6 +285,17 @@
               <input name="showBoostBids" type="checkbox" />
               <span data-i18n="options.showBoostBids">Show boosted bids on job cards</span>
             </label>
+            <label class="check-field settings-grid__span">
+              <input name="experimentalAutoCollapse" type="checkbox" />
+              <span data-i18n="options.experimentalAutoCollapse">Experimental: Auto-collapse low-score jobs</span>
+            </label>
+            <label class="field">
+              <span data-i18n="options.autoCollapseThreshold">Auto-collapse threshold (30–85)</span>
+              <input name="autoCollapseThreshold" type="number" min="30" max="85" step="1" />
+            </label>
+            <p class="field-help settings-grid__span" data-i18n="options.autoCollapseHelp">
+              Folds low-score or Pass feed cards into a one-line summary bar with an Expand toggle. History items and detail pages are never collapsed.
+            </p>
             <label class="field">
               <span data-i18n="options.language">Display language</span>
               <select name="language" id="language">

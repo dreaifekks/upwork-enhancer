@@ -11,6 +11,14 @@
     return namespace;
   }
 
+  function clientSignals() {
+    if (namespace.evaluateBoostTactic) return namespace;
+    if (typeof module !== "undefined" && module.exports && typeof require === "function") {
+      return require("../scoring/clientSignals.js");
+    }
+    return namespace;
+  }
+
   function cleanText(value) {
     if (namespace.cleanText) return namespace.cleanText(value);
     return String(value || "")
@@ -297,6 +305,7 @@
     );
     const questionDetails = sidebar.querySelector(".uwe-question-details");
     const templateManager = sidebar.querySelector(".uwe-template-manager");
+    const aiGate = sidebar.querySelector("[data-uwe-ai-gate]");
     const draft = {
       selectedAction: selected && selected.getAttribute("data-uwe-decision"),
       note: sidebar.querySelector("[data-uwe-note]")?.value || "",
@@ -308,7 +317,8 @@
         userEdited: element.getAttribute("data-uwe-user-edited") === "true"
       })),
       questionsOpen: Boolean(questionDetails && questionDetails.open),
-      templatesOpen: Boolean(templateManager && templateManager.open)
+      templatesOpen: Boolean(templateManager && templateManager.open),
+      aiGateOpen: Boolean(aiGate && aiGate.open)
     };
     const limit = typeof maxSize === "number" ? maxSize : DETAIL_DRAFT_CACHE_MAX;
     detailDraftCache.delete(key);
@@ -323,8 +333,10 @@
     if (!sidebar || !draft) return;
     const questionDetails = sidebar.querySelector(".uwe-question-details");
     const templateManager = sidebar.querySelector(".uwe-template-manager");
+    const aiGate = sidebar.querySelector("[data-uwe-ai-gate]");
     if (questionDetails) questionDetails.open = Boolean(draft.questionsOpen);
     if (templateManager) templateManager.open = Boolean(draft.templatesOpen);
+    if (aiGate && draft.aiGateOpen) aiGate.open = true;
     Array.from(sidebar.querySelectorAll("[data-uwe-question-answer]")).forEach(
       (element, index) => {
         const answer = draft.answers && draft.answers[index];
@@ -483,6 +495,8 @@
       }
 
       const isLoading = aiAnalysisState.status === "loading";
+      const aiGate = sidebar.querySelector("[data-uwe-ai-gate]");
+      if (aiGate) aiGate.open = true;
       syncAiCollapse(sidebar, aiResultCollapsed, ctx.t);
       if (aiButton) aiButton.disabled = !configured || isLoading;
 
@@ -580,7 +594,7 @@
       }
     }
 
-    function bindQuestionTemplateEvents(sidebar, job) {
+    function bindQuestionTemplateEvents(sidebar, job, result, boostTactic) {
       const panel = sidebar.querySelector("[data-uwe-question-panel]");
       if (!panel) return;
       const status = sidebar.querySelector("[data-uwe-status]");
@@ -610,7 +624,7 @@
           const match = h.bestQuestionTemplateMatch(question, questionTemplates);
           const response = await ctx.sendMessage({
             type: "AI_GENERATE_QUESTION_ANSWER",
-            job: h.compactJobForAi(job, questionTemplates),
+            job: h.compactJobForAi(job, questionTemplates, result, boostTactic),
             question,
             template: match
               ? {
@@ -744,7 +758,7 @@
       });
     }
 
-    function bindSidebarEvents(sidebar, job, result) {
+    function bindSidebarEvents(sidebar, job, result, boostTactic) {
       const status = sidebar.querySelector("[data-uwe-status]");
       const note = sidebar.querySelector("[data-uwe-note]");
       const tags = sidebar.querySelector("[data-uwe-tags]");
@@ -809,7 +823,10 @@
         const response = await ctx.sendMessage({
           type: "AI_ANALYZE_STREAM",
           requestId: state.requestId,
-          job: { ...h.compactJobForAi(job, questionTemplates), boostedBids },
+          job: {
+            ...h.compactJobForAi(job, questionTemplates, result, boostTactic),
+            boostedBids
+          },
           score: h.compactScoreForAi(result)
         });
         if (!aiAnalysisState || aiAnalysisState.requestId !== state.requestId) {
@@ -829,7 +846,18 @@
         renderAiState(sidebar);
       });
 
-      bindQuestionTemplateEvents(sidebar, job);
+      bindQuestionTemplateEvents(sidebar, job, result, boostTactic);
+    }
+
+    function boostStateSignature(boostState) {
+      if (!boostState || !boostState.status) return "";
+      if (boostState.status === "done") {
+        const bids = Array.isArray(boostState.bids)
+          ? boostState.bids.slice(0, 4).map((b) => Math.round(Number(b.amount))).join(",")
+          : "";
+        return `done:${bids}`;
+      }
+      return boostState.status;
     }
 
     async function renderDetailSidebar() {
@@ -860,10 +888,16 @@
       questionTemplates = await ensureQuestionTemplates();
       if (generation !== detailRenderGeneration) return;
       const settings = ctx.getSettings();
+      const boostState = ctx.getBoostState ? ctx.getBoostState(result.jobId) : null;
+      const signals = clientSignals();
+      const boostTactic = signals.evaluateBoostTactic
+        ? signals.evaluateBoostTactic(job, result, boostState, settings)
+        : null;
       const signature = JSON.stringify({
         jobId: result.jobId,
         title: job.title,
         score: ctx.scoreSignature(result),
+        boost: boostStateSignature(boostState),
         language: settings.language,
         theme: ctx.currentTheme(),
         placement,
@@ -905,6 +939,10 @@
           ? savedDecision.tags.join(", ")
           : "";
       const collapsed = sidebarCollapsed;
+      const aiGateOpen = Boolean(
+        (draft && draft.aiGateOpen) ||
+          (aiAnalysisState && aiAnalysisState.jobKey === draftKey)
+      );
 
       sidebar.innerHTML = h.sidebarTemplate(
         job,
@@ -918,7 +956,9 @@
           localize: ctx.localize,
           settings,
           scoreHelp: ctx.scoreHelp,
-          boostBadge: ctx.boostBadge
+          boostBadge: ctx.boostBadge,
+          boostTactic,
+          aiGateOpen
         }
       );
       sidebar.classList.toggle("uwe-sidebar--collapsed", collapsed);
@@ -932,10 +972,12 @@
       ensureInlineSidebarAnchored(sidebar, placement, document);
       ctx.applyTheme(sidebar);
       positionSidebar(sidebar, document, window);
-      bindSidebarEvents(sidebar, job, result);
+      bindSidebarEvents(sidebar, job, result, boostTactic);
       restoreSidebarDraft(sidebar, draft);
       renderAiState(sidebar);
-      ctx.requestSidebarBoost(result.jobId);
+      if (!boostState || boostState.stale) {
+        ctx.requestSidebarBoost(result.jobId);
+      }
     }
 
     return {

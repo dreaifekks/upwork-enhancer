@@ -36,8 +36,10 @@
       "js": [
         "src/shared/defaultSettings.js",
         "src/shared/i18n.js",
+        "src/scoring/clientSignals.js",
         "src/scoring/scoreJob.js",
         "src/content/profileParser.js",
+        "src/content/clientHistoryParser.js",
         "src/content/upworkParser.js",
         "src/content/boostBids.js",
         "src/content/contentHelpers.js",

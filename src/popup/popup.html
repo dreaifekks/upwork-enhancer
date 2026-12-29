@@ -71,6 +71,16 @@
               <input id="minimumFixedBudget" type="number" min="0" step="50" />
             </label>
           </div>
+          <div class="collapse-controls">
+            <label class="check-field">
+              <input id="experimentalAutoCollapse" type="checkbox" />
+              <span data-i18n="popup.experimentalAutoCollapse">Experimental: Auto-collapse low-score jobs</span>
+            </label>
+            <label class="field collapse-controls__threshold">
+              <span data-i18n="popup.autoCollapseThreshold">Collapse below</span>
+              <input id="autoCollapseThreshold" type="number" min="30" max="85" step="1" />
+            </label>
+          </div>
         </section>
 
         <section class="popup-section">

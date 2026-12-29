@@ -25,14 +25,20 @@ test("PATCH_SETTINGS preserves the stored API key while returning public setting
     type: "PATCH_SETTINGS",
     patch: {
       preferredSkills: "React\nNode.js",
-      minimumHourlyRate: "45"
+      minimumHourlyRate: "45",
+      experimentalAutoCollapse: true,
+      autoCollapseThreshold: "92"
     }
   });
 
   assert.equal(response.ok, true);
   assert.equal(response.settings.api.configured, true);
   assert.equal(response.settings.api.apiKey, "");
+  assert.equal(response.settings.experimentalAutoCollapse, true);
+  assert.equal(response.settings.autoCollapseThreshold, 85);
   assert.equal(worker.store.uwe_settings_v1.api[API_KEY_FIELD], TEST_API_KEY);
+  assert.equal(worker.store.uwe_settings_v1.experimentalAutoCollapse, true);
+  assert.equal(worker.store.uwe_settings_v1.autoCollapseThreshold, 85);
   assert.deepEqual(Array.from(worker.store.uwe_settings_v1.preferredSkills), [
     "React",
     "Node.js"

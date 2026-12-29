@@ -707,6 +707,88 @@
     return error.message || String(error);
   }
 
+  function stripTrailingClientBoilerplate(description) {
+    const text = String(description || "");
+    const cut = text.search(
+      /\b(?:client['’]?s\s+recent\s+history|other\s+open\s+jobs\s+by\s+this\s+client)\b/i
+    );
+    return (cut > 0 ? text.slice(0, cut) : text).trim();
+  }
+
+  function sanitizeClientIntel(input) {
+    if (!input || typeof input !== "object") return null;
+    const out = {};
+    if (typeof input.archetype === "string" && input.archetype && input.archetype !== "unknown") {
+      out.archetype = input.archetype.slice(0, 32);
+    }
+    if (Array.isArray(input.roleCategories) && input.roleCategories.length) {
+      out.roleCategories = input.roleCategories.map(String).slice(0, 4);
+    }
+    if (Number.isFinite(Number(input.historyCount)) && Number(input.historyCount) > 0) {
+      out.historyCount = Number(input.historyCount);
+    }
+    if (typeof input.budgetAnchor === "string" && input.budgetAnchor && input.budgetAnchor !== "unknown") {
+      out.budgetAnchor = input.budgetAnchor.slice(0, 32);
+    }
+    ["medianPaidHourly", "avgPaidHourly", "medianBilledAmount", "openJobs", "minHistoryRating", "repeatHireCount", "longTermCount"].forEach((key) => {
+      if (input[key] !== null && input[key] !== undefined && Number.isFinite(Number(input[key]))) {
+        const val = Number(input[key]);
+        if (key === "repeatHireCount" || key === "longTermCount") {
+          if (val > 0) out[key] = val;
+        } else {
+          out[key] = val;
+        }
+      }
+    });
+    if (typeof input.zombieSignal === "string" && input.zombieSignal && input.zombieSignal !== "neutral") {
+      out.zombieSignal = input.zombieSignal.slice(0, 32);
+    }
+    if (Array.isArray(input.duplicateOpenJobs) && input.duplicateOpenJobs.length) {
+      out.duplicateOpenJobs = input.duplicateOpenJobs.map((s) => String(s).slice(0, 120)).slice(0, 3);
+    }
+    if (typeof input.jssSignal === "string" && input.jssSignal && input.jssSignal !== "neutral") {
+      out.jssSignal = input.jssSignal.slice(0, 32);
+    }
+    if (Array.isArray(input.redFlags) && input.redFlags.length) {
+      out.redFlags = input.redFlags.map((s) => String(s).slice(0, 40)).slice(0, 4);
+    }
+    if (input.reviewWindow && typeof input.reviewWindow === "object") {
+      const rw = {};
+      [
+        "lastViewedByClient",
+        "lastViewedHours",
+        "invitesSent",
+        "unansweredInvites",
+        "interviewing",
+        "hiredCount",
+        "shortlistedCount",
+        "archivedCount",
+        "isScreenedWave",
+        "isLateLocked"
+      ].forEach((key) => {
+        const val = input.reviewWindow[key];
+        if (val !== null && val !== undefined && val !== "" && val !== false) {
+          rw[key] = typeof val === "string" ? val.slice(0, 40) : val;
+        }
+      });
+      if (Object.keys(rw).length) out.reviewWindow = rw;
+    }
+    if (input.boostTactic && typeof input.boostTactic === "object" && input.boostTactic.tactic) {
+      out.boostTactic = {
+        tactic: String(input.boostTactic.tactic).slice(0, 32),
+        ...(input.boostTactic.fourthSlotBid !== null &&
+        input.boostTactic.fourthSlotBid !== undefined &&
+        Number.isFinite(Number(input.boostTactic.fourthSlotBid))
+          ? { fourthSlotBid: Number(input.boostTactic.fourthSlotBid) }
+          : {}),
+        ...(Array.isArray(input.boostTactic.topBids) && input.boostTactic.topBids.length
+          ? { topBids: input.boostTactic.topBids.map(Number).filter(Number.isFinite).slice(0, 4) }
+          : {})
+      };
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
   function buildPrompt(job, score, settings, options = {}) {
     const descriptionLimit = options.compact ? 1800 : 3600;
     const useChineseAnalysis = settings && settings.language === "zh";
@@ -727,9 +809,15 @@
           "4. First 2-3 sentence opener",
           "5. If Job data includes proposalQuestions, add Screening question answer drafts with direct English answers; reuse proposalQuestionAnswerTemplates when relevant. Use this exact item format for each answer: **Question:** <question> then **Draft answer:** <answer>."
         ];
+    const clientIntel = sanitizeClientIntel(
+      (job && job.clientIntel) || (score && score.clientIntel)
+    );
     const safeJob = {
       title: job && job.title,
-      description: job && String(job.description || "").slice(0, descriptionLimit),
+      description: stripTrailingClientBoilerplate(job && job.description).slice(
+        0,
+        descriptionLimit
+      ),
       skills: job && Array.isArray(job.skills) ? job.skills.slice(0, 24) : [],
       proposalQuestions:
         job && Array.isArray(job.proposalQuestions)
@@ -761,13 +849,21 @@
       clientSpend: job && job.clientSpend,
       clientHireRate: job && job.clientHireRate,
       clientAverageHourlyRate: job && job.clientAverageHourlyRate,
+      clientOpenJobs: job && job.clientOpenJobs,
       clientReviewCount: job && job.clientReviewCount,
       countryOrTimezone: job && job.countryOrTimezone,
       postedAge: job && job.postedAge,
       postedAgeHours: job && job.postedAgeHours,
+      lastViewedByClient: job && job.lastViewedByClient,
+      lastViewedHours: job && job.lastViewedHours,
       interviewCount: job && job.interviewCount,
       inviteCount: job && job.inviteCount,
-      boostedBids: sanitizeBoostedBids(job && job.boostedBids)
+      unansweredInviteCount: job && job.unansweredInviteCount,
+      hiredCount: job && job.hiredCount,
+      shortlistedCount: job && job.shortlistedCount,
+      archivedCount: job && job.archivedCount,
+      boostedBids: sanitizeBoostedBids(job && job.boostedBids),
+      ...(clientIntel ? { clientIntel } : {})
     };
     const safeScore = {
       overallScore: score && score.overallScore,
@@ -791,6 +887,12 @@
             "Use it when judging competition, and say whether boosting is worth it and roughly what bid would rank."
           ]
         : [];
+    const intelNote = clientIntel
+      ? [
+          "",
+          "Job data includes clientIntel: deterministic client archetype, historical paid rate anchor, review-window/Boost tactic, and JSS guard signals. Factor them into risks and proposal angle."
+        ]
+      : [];
 
     return [
       "Analyze this Upwork job for a freelancer.",
@@ -803,6 +905,7 @@
       "",
       `Job data: ${JSON.stringify(safeJob, null, 2)}`,
       ...boostNote,
+      ...intelNote,
       "",
       ...outputInstructions
     ].join("\n");
@@ -825,15 +928,17 @@
   }
 
   function buildQuestionAnswerPrompt({ job, question, template, settings }) {
+    const clientIntel = sanitizeClientIntel(job && job.clientIntel);
     const safeJob = {
       title: job && job.title,
-      description: job && String(job.description || "").slice(0, 2200),
+      description: stripTrailingClientBoilerplate(job && job.description).slice(0, 2200),
       skills: job && Array.isArray(job.skills) ? job.skills.slice(0, 24) : [],
       budgetType: job && job.budgetType,
       hourlyMin: job && job.hourlyMin,
       hourlyMax: job && job.hourlyMax,
       fixedBudget: job && job.fixedBudget,
-      experienceLevel: job && job.experienceLevel
+      experienceLevel: job && job.experienceLevel,
+      ...(clientIntel ? { clientIntel } : {})
     };
     const safeTemplate =
       template && typeof template === "object"
@@ -870,6 +975,8 @@
     modelIdsFromPayload,
     buildPrompt,
     sanitizeBoostedBids,
+    sanitizeClientIntel,
+    stripTrailingClientBoilerplate,
     buildQuestionAnswerPrompt,
     cleanGeneratedQuestionAnswer,
     parseSseRecord,

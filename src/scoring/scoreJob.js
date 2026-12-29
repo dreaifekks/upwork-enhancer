@@ -3,6 +3,14 @@
   const normalizeSettings =
     namespace.normalizeSettings ||
     ((settings) => settings || {});
+  const clientSignalsApi =
+    namespace.evaluateClientSignals
+      ? namespace
+      : typeof module !== "undefined" &&
+          module.exports &&
+          typeof require === "function"
+        ? require("./clientSignals.js")
+        : {};
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
@@ -102,6 +110,21 @@
       Array.isArray(job.skills) ? job.skills.join(" ") : job.skills
     );
     const budget = getBudgetSignals(job);
+    const clientEval = clientSignalsApi.evaluateClientSignals
+      ? clientSignalsApi.evaluateClientSignals(job, settings)
+      : {
+          matchDelta: 0,
+          clientQualityDelta: 0,
+          competitionDelta: 0,
+          riskPenaltyDelta: 0,
+          suppressMissingBudget: false,
+          isLateLocked: false,
+          forcePassOnLateLocked: false,
+          positiveReasons: [],
+          negativeReasons: [],
+          riskNotes: [],
+          clientIntel: null
+        };
 
     const positiveReasons = [];
     const negativeReasons = [];
@@ -166,7 +189,7 @@
         matchScore -= 16;
         negativeReasons.push(reason("reason.fixedWeak"));
       }
-    } else {
+    } else if (!clientEval.suppressMissingBudget) {
       matchScore -= 5;
       missingSignals.push(reason("reason.missingBudget"));
     }
@@ -329,6 +352,21 @@
       riskNotes.push(reason("reason.unrealisticBudget"));
     }
 
+    matchScore += clientEval.matchDelta;
+    clientQualityScore += clientEval.clientQualityDelta;
+    competitionScore += clientEval.competitionDelta;
+    riskPenalty = Math.max(0, riskPenalty + clientEval.riskPenaltyDelta);
+    const paymentIdx = positiveReasons.findIndex(
+      (item) => item && item.key === "reason.paymentVerified"
+    );
+    if (paymentIdx >= 0) {
+      positiveReasons.splice(paymentIdx + 1, 0, ...clientEval.positiveReasons);
+    } else {
+      positiveReasons.push(...clientEval.positiveReasons);
+    }
+    negativeReasons.unshift(...clientEval.negativeReasons);
+    riskNotes.unshift(...clientEval.riskNotes);
+
     const riskScore = clamp(100 - riskPenalty, 0, 100);
     const riskLevel = riskScore >= 75 ? "low" : riskScore >= 55 ? "medium" : "high";
 
@@ -360,7 +398,8 @@
     } else if (
       overallScore >= settings.thresholds.apply &&
       riskLevel === "low" &&
-      !missingSignals.length
+      !missingSignals.length &&
+      !clientEval.isLateLocked
     ) {
       recommendedAction = "apply";
       actionGateReason = reason("actionGate.applyReady");
@@ -371,12 +410,19 @@
       });
     } else if (overallScore >= settings.thresholds.watch) {
       recommendedAction = "maybe";
-      actionGateReason = reason("actionGate.manualReview");
+      actionGateReason = clientEval.isLateLocked
+        ? reason("actionGate.lateLockedPool")
+        : reason("actionGate.manualReview");
     } else {
       actionGateReason = reason("actionGate.belowWatch", {
         score: overallScore,
         threshold: settings.thresholds.watch
       });
+    }
+
+    if (clientEval.forcePassOnLateLocked && recommendedAction !== "pass") {
+      recommendedAction = "pass";
+      actionGateReason = reason("actionGate.lateLockedPool");
     }
 
     return {
@@ -389,9 +435,10 @@
       riskLevel,
       recommendedAction,
       actionGateReason,
-      positiveReasons: uniqueReasons(positiveReasons).slice(0, 6),
-      negativeReasons: uniqueReasons(negativeReasons).slice(0, 6),
-      riskNotes: uniqueReasons(riskNotes).slice(0, 6),
+      clientIntel: clientEval.clientIntel,
+      positiveReasons: uniqueReasons(positiveReasons).slice(0, 8),
+      negativeReasons: uniqueReasons(negativeReasons).slice(0, 8),
+      riskNotes: uniqueReasons(riskNotes).slice(0, 8),
       missingSignals: uniqueReasons(missingSignals).slice(0, 6)
     };
   }
