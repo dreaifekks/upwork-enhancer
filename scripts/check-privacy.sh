@@ -34,11 +34,11 @@ RE_API_KEY = re.compile(
 )
 RE_UPPER_10 = re.compile(r"\b[A-Z0-9]{10}\b")
 RE_TEAM_CTX = re.compile(
-    r"[\"`'\'']?(?:DEVELOPMENT_TEAM|SAFARI_DEVELOPMENT_TEAM|developmentTeam|team(?:\s+id)?)[\"`'\'']?\s*[:=]\s*[\"`'\'']?([A-Z0-9]{10})\b"
+    r"[\"`'\'']?(?i:DEVELOPMENT_TEAM|SAFARI_DEVELOPMENT_TEAM|developmentTeam|team(?:\s+id)?)[\"`'\'']?\s*[:=]\s*[\"`'\'']?([A-Z0-9]{10})\b"
 )
 
 # SHA-256 fingerprint of retired hardcoded Apple Team ID (zero recoverable plaintext in public repo).
-BLOCKED_TEAM_SHA256 = {"d315061911fff02bff34afc80e5f9161c9ac50de9cae50de9cae5c07c399db777077bcb9", "d315061911fff02bff34afc80e5f9161c9ac50de9cae5c07c399db777077bcb9"}
+BLOCKED_TEAM_SHA256 = {"d315061911fff02bff34afc80e5f9161c9ac50de9cae5c07c399db777077bcb9"}
 ALLOWED_TEAM_PLACEHOLDERS = {"YOURTEAMID", "TEAMID1234", "0000000000", "XXXXXXXXXX"}
 
 ALLOWED_EMAIL_DOMAINS = {

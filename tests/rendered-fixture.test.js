@@ -1,10 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { spawnSync } = require("node:child_process");
 
+const MANIFEST_VERSION = JSON.parse(readFileSync("manifest.json", "utf8")).version;
 const CHROME_CANDIDATES = [
   process.env.CHROME_BIN,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -56,7 +57,9 @@ test("renders score context labels for job cards and client history", (t) => {
     assert.match(result.stdout, /class="uwe-card-panel[^"]*"/);
     assert.match(
       result.stdout,
-      /data-uwe-content-script-version="0\.2\.1"/
+      new RegExp(
+        `data-uwe-content-script-version="${MANIFEST_VERSION.replace(/\./g, "\\.")}"`
+      )
     );
     assert.match(result.stdout, /class="uwe-sidebar[^"]*"/);
     assert.match(

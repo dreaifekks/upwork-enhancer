@@ -1,11 +1,11 @@
 # Chrome Web Store Release Checklist
 
-## Prepared update: 0.2.1 (2026-10-27)
+## Prepared update: 0.2.2 (2026-12-29)
 
-- Upload package: `dist/chrome/upwork-enhancer-v0.2.1.zip`. It is 0.2.0 plus a fix that keeps boosted bids visible after their cache expires. Not submitted yet.
-- Validation: 77 tests passed, including the local Chrome fixture render, 0 failures. Boosted bids on list cards were observed in a real logged-in Chrome session with the unpacked build.
+- Upload packages: `dist/chrome/upwork-enhancer-v0.2.2.zip` and `dist/safari/upwork-enhancer-safari-webextension-v0.2.2.zip` (attached to GitHub release `v0.2.2`). Modularizes background service worker, content injection/parser, and shared tag editor modules, adds mechanical privacy/test-health/attribution CI gates, and keeps runtime behavior and permissions unchanged from `0.2.1`.
+- Validation: 75 tests passed (68 unit/contract tests plus 7 local headless Chrome rendered-fixture smoke tests), 0 failures.
 - Permissions are unchanged from 0.1.21: `storage`, `activeTab`, Upwork host permissions, and optional host permissions for the user's AI endpoint. The update should not trigger a new permission warning for existing users.
-- New in 0.2.0: boosted bids on job cards and in the review panel, remembered Find Work filters, a model list fetched from the AI endpoint, collapsible AI results, smoother AI streaming, and settings fixes.
+- New in 0.2.0–0.2.2: boosted bids on job cards and in the review panel (retained across cache refresh), remembered Find Work filters, a model list fetched from the AI endpoint, collapsible AI results, smoother AI streaming, settings fixes, and modularized background/content architecture.
 
 ### Remote code: decide before submitting
 
@@ -149,16 +149,17 @@ Practical capture notes:
 
 ## Tag Release Flow
 
-1. Update `manifest.json` and `package.json` to the same version.
+1. Update `manifest.json`, `package.json`, and `CONTENT_SCRIPT_VERSION` in `src/content/upworkContentScript.js` to the same version.
 2. Commit the version change.
 3. Tag with the same version, prefixed with `v`.
 
 ```bash
-git tag v0.1.16
-git push origin v0.1.16
+git tag -a v0.2.2 -m "Release v0.2.2"
+git push origin master
+git push origin v0.2.2
 ```
 
-The GitHub Actions workflow validates, tests, packages, uploads a workflow artifact, and attaches the zip to the GitHub Release for that tag.
+The GitHub Actions workflow validates, tests, packages Chrome and Safari zips, uploads workflow artifacts, and attaches both zips to the GitHub Release for that tag.
 
 ## Official References
 

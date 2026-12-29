@@ -3,6 +3,7 @@ import { cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
 const root = process.cwd();
+const EXCLUDED_PACKAGE_FILENAMES = new Set(["AGENTS.md", "CLAUDE.md", ".DS_Store"]);
 const args = process.argv.slice(2);
 assert(
   args.length === 0 ||
@@ -103,7 +104,10 @@ async function copyRequired(relativePath) {
 
   const to = resolve(stagingDir, relativePath);
   await mkdir(dirname(to), { recursive: true });
-  await cp(from, to, { recursive: true });
+  await cp(from, to, {
+    recursive: true,
+    filter: (sourcePath) => !EXCLUDED_PACKAGE_FILENAMES.has(basename(sourcePath))
+  });
   console.log(`Included ${basename(relativePath)}`);
 }
 
