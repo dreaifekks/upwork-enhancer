@@ -256,8 +256,23 @@
     const nonDevCount = roleCounts.design + roleCounts.growth + roleCounts.ops;
     const devCount = roleCounts.dev;
 
+    const isDevMiddleman =
+      historyCount >= 4 &&
+      devCount >= 4 &&
+      (nonDevCount === 0 || devCount / historyCount >= 0.8) &&
+      ((medianPaidHourly !== null &&
+        medianPaidHourly < Math.max(25, hourlyFloor * 0.7)) ||
+        (medianBilledAmount !== null &&
+          medianBilledAmount < Math.max(250, fixedFloor * 0.75)) ||
+        (medianHours !== null && medianHours <= 10));
+
     let archetype = historyCount > 0 ? "single_track" : "unknown";
-    if (
+    if (isDevMiddleman) {
+      archetype = "dev_middleman";
+      clientQualityDelta -= 12;
+      riskPenaltyDelta += 12;
+      riskNotes.push(reason("reason.clientDevMiddleman"));
+    } else if (
       historyCount >= 2 &&
       roleCategories.length >= 2 &&
       nonDevCategories.length >= 1
@@ -269,20 +284,6 @@
           roles: roleCategories.slice(0, 3)
         })
       );
-    } else if (
-      historyCount >= 4 &&
-      devCount >= 4 &&
-      (nonDevCount === 0 || devCount / historyCount >= 0.8) &&
-      ((medianPaidHourly !== null &&
-        medianPaidHourly < Math.max(25, hourlyFloor * 0.7)) ||
-        (medianBilledAmount !== null &&
-          medianBilledAmount < Math.max(250, fixedFloor * 0.75)) ||
-        (medianHours !== null && medianHours <= 10))
-    ) {
-      archetype = "dev_middleman";
-      clientQualityDelta -= 12;
-      riskPenaltyDelta += 12;
-      riskNotes.push(reason("reason.clientDevMiddleman"));
     }
 
     // 2. Real Paid Rate Anchor & Santorini Wide-Range Bait Calibration

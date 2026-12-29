@@ -820,11 +820,15 @@
         if (!aiAnalysisState || aiAnalysisState.requestId !== state.requestId) {
           return;
         }
+        const signals = clientSignals();
+        const freshTactic = signals.evaluateBoostTactic
+          ? signals.evaluateBoostTactic(job, result, boostedBids, ctx.getSettings())
+          : boostTactic;
         const response = await ctx.sendMessage({
           type: "AI_ANALYZE_STREAM",
           requestId: state.requestId,
           job: {
-            ...h.compactJobForAi(job, questionTemplates, result, boostTactic),
+            ...h.compactJobForAi(job, questionTemplates, result, freshTactic),
             boostedBids
           },
           score: h.compactScoreForAi(result)
@@ -897,7 +901,15 @@
         jobId: result.jobId,
         title: job.title,
         score: ctx.scoreSignature(result),
+        showBoostBids: settings.showBoostBids !== false,
         boost: boostStateSignature(boostState),
+        boostTactic: boostTactic
+          ? {
+              tactic: boostTactic.tactic,
+              fourthSlotBid: boostTactic.fourthSlotBid,
+              reasonKey: boostTactic.reasonKey
+            }
+          : null,
         language: settings.language,
         theme: ctx.currentTheme(),
         placement,
@@ -920,6 +932,8 @@
         url: job.url
       });
       if (generation !== detailRenderGeneration) return;
+      // Re-capture any edits made while GET_DECISION was in flight before replacing DOM.
+      captureSidebarDraft(sidebar, detailDraftCache);
       lastSidebarSignature = signature;
       const savedDecision =
         decisionResponse && decisionResponse.ok ? decisionResponse.decision : null;

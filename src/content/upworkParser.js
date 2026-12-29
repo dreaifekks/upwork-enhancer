@@ -165,10 +165,11 @@
     const candidates = [];
     HOURLY_RATE_PATTERNS.forEach((pattern, patternIndex) => {
       for (const match of source.matchAll(pattern)) {
-        const before = source.slice(Math.max(0, match.index - 4), match.index);
-        const after = source.slice(match.index + match[0].length).slice(0, 12);
-        // "$17.44 /hr avg hourly rate paid" describes the client, not the job.
-        if (/^\s*avg\b/i.test(after)) continue;
+        const before = source.slice(Math.max(0, match.index - 32), match.index);
+        const after = source.slice(match.index + match[0].length).slice(0, 16);
+        // "$17.44 /hr avg hourly rate paid" or "Avg hourly rate paid: $38.50/hr" describes the client, not the job.
+        if (/^\s*(?:avg\.?|average)\b/i.test(after)) continue;
+        if (/(?:avg\.?|average)\s+hourly\s+rate\s+paid\s*:?\s*$/i.test(before)) continue;
         // "16 hrs @ $35.00/hr" is what a past contract paid.
         if (context !== "history" && /@\s*$/.test(before)) continue;
         const min = Number(match.groups.min);
@@ -938,7 +939,18 @@
       documentTitle ||
       firstText(rootNode, ['[data-cy*="job-title"]']);
     const fields = commonFields(rootNode, currentUrl, "", "job");
-    const jobId = extractJobIdFromUrl(currentUrl) || fields.jobId;
+    const uidNode =
+      rootNode.querySelector &&
+      rootNode.querySelector("[data-ev-job-uid], [data-job-id]");
+    const domJobId =
+      (rootNode.getAttribute &&
+        (rootNode.getAttribute("data-ev-job-uid") ||
+          rootNode.getAttribute("data-job-id"))) ||
+      (uidNode &&
+        (uidNode.getAttribute("data-ev-job-uid") ||
+          uidNode.getAttribute("data-job-id"))) ||
+      "";
+    const jobId = extractJobIdFromUrl(currentUrl) || domJobId || fields.jobId;
     const detailSignals = clientHistoryApi.parseClientDetailSignals
       ? clientHistoryApi.parseClientDetailSignals(rootNode, fields.description, jobId)
       : {};

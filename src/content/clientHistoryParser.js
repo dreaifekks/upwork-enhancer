@@ -4,6 +4,16 @@
   const OTHER_OPEN_JOBS_LIMIT = 20;
   const CLIENT_TAIL_PATTERN =
     /\b(?:client['’]?s\s+recent\s+history|other\s+open\s+jobs\s+by\s+this\s+client)\b/i;
+  const MAJOR_SECTION_HEADING_RE =
+    /^(?:about\s+the\s+client|activity\s+on\s+this\s+job|client['’]?s\s+recent\s+history|other\s+open\s+jobs(?:\s+by\s+this\s+client)?|skills\s+and\s+expertise|summary|job\s+description|upgrade\s+your\s+membership|bid\s+range|job\s+link|similar\s+jobs|boost\s+your\s+proposal)\b/i;
+  const BLOCK_TAGS = new Set([
+    "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DIV", "DL", "DT",
+    "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3",
+    "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE",
+    "SECTION", "TABLE", "TBODY", "TD", "TFOOT", "TH", "THEAD", "TR", "UL"
+  ]);
+  const ENTRY_METRIC_RE =
+    /(?:billed\s*:|fixed[-\s]?price|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*@|stars?\b|out\s+of\s+5|of\s+5|rating(?:\s+is|\s*:)\s*\d|in\s+progress)/i;
 
   function cleanText(value) {
     return String(value || "")
@@ -11,16 +21,75 @@
       .trim();
   }
 
-  function textOf(node) {
+  function isExtensionNode(node) {
+    if (!node) return false;
+    if (node.classList) {
+      if (
+        node.classList.contains("uwe-card-panel") ||
+        node.classList.contains("uwe-sidebar") ||
+        node.classList.contains("uwe-badge")
+      ) {
+        return true;
+      }
+    }
+    return Boolean(node.hasAttribute && node.hasAttribute("data-uwe-job-id"));
+  }
+
+  function normalizeMultiline(raw) {
+    return String(raw || "")
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((line) => cleanText(line))
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  function extractNodeText(node, preserveNewlines) {
     if (!node) return "";
-    if (!node.querySelectorAll) return cleanText(node.textContent);
-    const clone = node.cloneNode(true);
-    clone
-      .querySelectorAll(
-        ".uwe-card-panel, .uwe-sidebar, .uwe-badge, [data-uwe-job-id]"
-      )
-      .forEach((element) => element.remove());
-    return cleanText(clone.textContent);
+    if (!node.childNodes || !node.childNodes.length) {
+      if (!node.querySelectorAll) {
+        return preserveNewlines ? normalizeMultiline(node.textContent) : cleanText(node.textContent);
+      }
+      const clone = node.cloneNode(true);
+      clone
+        .querySelectorAll(
+          ".uwe-card-panel, .uwe-sidebar, .uwe-badge, [data-uwe-job-id]"
+        )
+        .forEach((element) => element.remove());
+      return preserveNewlines ? normalizeMultiline(clone.textContent) : cleanText(clone.textContent);
+    }
+
+    const sep = preserveNewlines ? "\n" : " ";
+    const parts = [];
+    const walk = (cur) => {
+      if (!cur) return;
+      if (cur.nodeType === 3) {
+        if (cur.nodeValue) parts.push(cur.nodeValue);
+        return;
+      }
+      if (cur.nodeType !== 1) return;
+      if (isExtensionNode(cur)) return;
+      const tag = String(cur.tagName || "").toUpperCase();
+      if (tag === "SCRIPT" || tag === "STYLE") return;
+      if (tag === "BR") {
+        parts.push(sep);
+        return;
+      }
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (isBlock) parts.push(sep);
+      const children = cur.childNodes || [];
+      for (let i = 0; i < children.length; i += 1) {
+        walk(children[i]);
+      }
+      if (isBlock) parts.push(sep);
+    };
+    walk(node);
+    const joined = parts.join("");
+    return preserveNewlines ? normalizeMultiline(joined) : cleanText(joined);
+  }
+
+  function textOf(node) {
+    return extractNodeText(node, false);
   }
 
   function absoluteUrl(value) {
@@ -111,7 +180,16 @@
     return null;
   }
 
-  function findSectionByHeading(rootNode, headingPattern) {
+  function isAfterNode(anchor, target) {
+    if (!anchor || !target || anchor === target) return false;
+    if (anchor.contains && anchor.contains(target)) return false;
+    if (typeof anchor.compareDocumentPosition === "function") {
+      return Boolean(anchor.compareDocumentPosition(target) & 4);
+    }
+    return true;
+  }
+
+  function collectSectionSlice(rootNode, headingPattern) {
     if (!rootNode || !rootNode.querySelectorAll) return null;
     const headings = Array.from(
       rootNode.querySelectorAll("h1, h2, h3, h4, h5, [role='heading']")
@@ -119,27 +197,126 @@
       (el) =>
         !(el.closest && el.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge"))
     );
-    const heading = headings.find((el) => headingPattern.test(textOf(el)));
-    if (!heading) return null;
+    const headingIdx = headings.findIndex((el) => headingPattern.test(textOf(el)));
+    if (headingIdx < 0) return null;
+    const heading = headings[headingIdx];
+    const nextHeading =
+      headings
+        .slice(headingIdx + 1)
+        .find(
+          (el) =>
+            !(heading.contains && heading.contains(el)) &&
+            MAJOR_SECTION_HEADING_RE.test(textOf(el))
+        ) || null;
 
+    let container = heading.parentElement || rootNode;
     let current = heading.parentElement;
     while (current && current !== rootNode && current !== rootNode.ownerDocument?.body) {
+      if (nextHeading && current.contains && current.contains(nextHeading)) {
+        container = current;
+        break;
+      }
       const len = textOf(current).length;
       if (
         (current.matches &&
           current.matches("section, aside, article, .air3-card-section, .up-card-section, .client-history")) ||
         len >= textOf(heading).length + 20
       ) {
-        return current;
+        container = current;
+        break;
       }
       current = current.parentElement;
+      if (current) container = current;
     }
-    return heading.parentElement || null;
+
+    const sharedContainer = Boolean(
+      container &&
+        container.contains &&
+        headings.some(
+          (el) =>
+            el !== heading &&
+            !(heading.contains && heading.contains(el)) &&
+            MAJOR_SECTION_HEADING_RE.test(textOf(el)) &&
+            container.contains(el)
+        )
+    );
+    return { container, heading, nextHeading, sharedContainer };
+  }
+
+  function isWithinSlice(el, slice) {
+    if (!el || !slice) return false;
+    if (el === slice.heading || el === slice.nextHeading) return false;
+    if (el.closest && el.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) {
+      return false;
+    }
+    if (!slice.sharedContainer) {
+      if (
+        slice.nextHeading &&
+        ((el.contains && el.contains(slice.nextHeading)) ||
+          (slice.nextHeading.contains && slice.nextHeading.contains(el)))
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (!isAfterNode(slice.heading, el)) return false;
+    if (slice.nextHeading) {
+      if (el.contains && el.contains(slice.nextHeading)) return false;
+      if (slice.nextHeading.contains && slice.nextHeading.contains(el)) return false;
+      if (!isAfterNode(el, slice.nextHeading)) return false;
+    }
+    return true;
+  }
+
+  function sliceText(slice, preserveNewlines) {
+    if (!slice || !slice.container) return "";
+    if (!slice.sharedContainer) {
+      return extractNodeText(slice.container, preserveNewlines);
+    }
+    if (!slice.container.childNodes || !slice.container.childNodes.length) {
+      return extractNodeText(slice.container, preserveNewlines);
+    }
+    const sep = preserveNewlines ? "\n" : " ";
+    const parts = [];
+    let started = false;
+    let stopped = false;
+    const walk = (cur) => {
+      if (!cur || stopped) return;
+      if (cur === slice.nextHeading) {
+        stopped = true;
+        return;
+      }
+      if (cur === slice.heading) {
+        started = true;
+        return;
+      }
+      if (cur.nodeType === 3) {
+        if (started && cur.nodeValue) parts.push(cur.nodeValue);
+        return;
+      }
+      if (cur.nodeType !== 1 || isExtensionNode(cur)) return;
+      const tag = String(cur.tagName || "").toUpperCase();
+      if (tag === "SCRIPT" || tag === "STYLE") return;
+      if (tag === "BR") {
+        if (started) parts.push(sep);
+        return;
+      }
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (started && isBlock) parts.push(sep);
+      const children = cur.childNodes || [];
+      for (let i = 0; i < children.length && !stopped; i += 1) {
+        walk(children[i]);
+      }
+      if (started && isBlock) parts.push(sep);
+    };
+    walk(slice.container);
+    const joined = parts.join("");
+    return preserveNewlines ? normalizeMultiline(joined) : cleanText(joined);
   }
 
   function parseClientAboutSignals(rootNode, fullText, otherOpenJobs) {
-    const aboutSection = findSectionByHeading(rootNode, /\babout\s+the\s+client\b/i);
-    const sectionText = aboutSection ? textOf(aboutSection) : "";
+    const aboutSlice = collectSectionSlice(rootNode, /\babout\s+the\s+client\b/i);
+    const sectionText = aboutSlice ? sliceText(aboutSlice, false) : "";
     const combinedText = cleanText(fullText || (rootNode ? textOf(rootNode) : ""));
     const sources = sectionText ? [sectionText, combinedText] : [combinedText];
 
@@ -238,15 +415,18 @@
   }
 
   function parseJobActivitySignals(rootNode, fullText) {
-    const raw = cleanText(fullText || (rootNode ? textOf(rootNode) : ""));
+    const domText =
+      rootNode && rootNode.childNodes && rootNode.childNodes.length
+        ? extractNodeText(rootNode, false)
+        : "";
+    const raw = cleanText(domText || fullText || (rootNode ? textOf(rootNode) : ""));
     const scoped = ownJobText(raw);
-    const activitySection = findSectionByHeading(
+    const activitySlice = collectSectionSlice(
       rootNode,
       /\bactivity\s+on\s+this\s+job\b/i
     );
-    const activityText =
-      (activitySection ? textOf(activitySection) : "") ||
-      extractActivitySegment(scoped);
+    const rawActivityText = activitySlice ? sliceText(activitySlice, false) : "";
+    const activityText = ownJobText(rawActivityText) || extractActivitySegment(scoped);
 
     const viewedSource = activityText || scoped;
     const viewedMatch =
@@ -385,10 +565,10 @@
     const text = cleanText(rawText);
     if (!text) return "";
     const cutoff = text.search(
-      /\b(?:to\s+freelancer\s*:|from\s+freelancer\s*:|client\s+feedback\s*:|freelancer\s+feedback\s*:|no\s+feedback|billed\s*:|fixed[-\s]?price\b|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*@|job\s+in\s+progress|in\s+progress|rating(?:\s+is)?\s*:?\s*\d|\d(?:\.\d+)?\s*(?:stars?|out\s+of\s+5|of\s+5)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{4})\b/i
+      /\b(?:(?:to|from)\s+freelancer\s*:|(?:client|freelancer)\s+feedback\s*:|no\s+feedback\b|billed\s*:|fixed[-\s]?price\b|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*@|job\s+in\s+progress\b|in\s+progress\b|rating(?:\s+is)?\s*:?\s*\d\b|\d(?:\.\d+)?\s*(?:stars?|out\s+of\s+5|of\s+5)\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{4}\b)/i
     );
     const candidate = cleanText(cutoff > 0 ? text.slice(0, cutoff) : text.slice(0, 140));
-    return candidate.replace(/[-|:•]+$/, "").trim();
+    return candidate.replace(/[-|:•·]+$/, "").trim();
   }
 
   function stripEntryMetadataForFeedback(rawText, title, freelancerName) {
@@ -573,29 +753,136 @@
     return false;
   }
 
+  function isUtilityJobAnchor(link) {
+    const label = cleanText(
+      [
+        textOf(link),
+        link && link.getAttribute ? link.getAttribute("aria-label") : "",
+        link && link.getAttribute ? link.getAttribute("title") : ""
+      ].join(" ")
+    );
+    return /^open job(?: in (?:a )?new window)?$/i.test(label);
+  }
+
+  function countDistinctJobLinks(node) {
+    if (!node || !node.querySelectorAll) return 0;
+    const keys = new Set();
+    Array.from(node.querySelectorAll('a[href*="/jobs/"]')).forEach((link) => {
+      if (link.closest && link.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) return;
+      if (isUtilityJobAnchor(link)) return;
+      const href = String(link.getAttribute("href") || "");
+      const key = extractJobIdFromUrl(href) || href;
+      if (key) keys.add(key);
+    });
+    return keys.size;
+  }
+
+  function containsMajorHeading(node) {
+    if (!node || !node.querySelectorAll) return false;
+    return Array.from(
+      node.querySelectorAll("h1, h2, h3, h4, h5, [role='heading']")
+    ).some((el) => MAJOR_SECTION_HEADING_RE.test(textOf(el)));
+  }
+
+  function resolveLinkedEntryBlock(link, slice, semanticCandidates, semanticSet) {
+    let best = link;
+    let cur = link.parentElement;
+    while (cur && cur !== slice.container && isWithinSlice(cur, slice)) {
+      if (containsMajorHeading(cur)) break;
+      if (countDistinctJobLinks(cur) > 1) break;
+      if (
+        semanticCandidates.some(
+          (candidate) => candidate !== cur && cur.contains && cur.contains(candidate)
+        )
+      ) {
+        break;
+      }
+      if (
+        best !== link &&
+        ENTRY_METRIC_RE.test(textOf(best)) &&
+        cur.children &&
+        Array.from(cur.children).some(
+          (child) =>
+            child !== best &&
+            !(child.contains && child.contains(best)) &&
+            ENTRY_METRIC_RE.test(textOf(child))
+        )
+      ) {
+        break;
+      }
+      best = cur;
+      if (
+        semanticSet.has(cur) ||
+        (cur.matches &&
+          cur.matches(
+            ".history-item, article, li, [data-test*='history-item'], [data-test*='feedback-item'], .air3-card-section, .up-card-section"
+          ))
+      ) {
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    return best;
+  }
+
+  function sortInDocumentOrder(nodes) {
+    return nodes.slice().sort((a, b) => {
+      if (a === b) return 0;
+      if (typeof a.compareDocumentPosition === "function") {
+        const pos = a.compareDocumentPosition(b);
+        if (pos & 4) return -1;
+        if (pos & 2) return 1;
+      }
+      return 0;
+    });
+  }
+
   function parseClientHistoryFromDom(rootNode) {
-    const section = findSectionByHeading(
+    const slice = collectSectionSlice(
       rootNode,
       /client['’]?s\s+recent\s+history/i
     );
-    if (!section || !section.querySelectorAll) return [];
+    if (!slice || !slice.container || !slice.container.querySelectorAll) return [];
 
-    const rawCandidates = Array.from(
-      section.querySelectorAll(
+    const semanticCandidates = Array.from(
+      slice.container.querySelectorAll(
         ".history-item, article, li, [data-test*='history-item'], [data-test*='feedback-item'], .air3-card-section, .up-card-section"
       )
     ).filter((el) => {
-      if (el === section) return false;
-      if (el.closest && el.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) {
-        return false;
-      }
-      if (isInsideOtherOpenJobs(el, section)) return false;
+      if (el === slice.container) return false;
+      if (!isWithinSlice(el, slice)) return false;
+      if (containsMajorHeading(el)) return false;
+      if (isInsideOtherOpenJobs(el, slice.container)) return false;
       return textOf(el).length >= 15;
     });
 
-    // Keep leaf entry blocks so parent wrappers don't duplicate child items.
-    const leafBlocks = rawCandidates.filter(
-      (el) => !rawCandidates.some((other) => other !== el && el.contains && el.contains(other))
+    const semanticLeafs = semanticCandidates.filter(
+      (el) =>
+        !semanticCandidates.some(
+          (other) => other !== el && el.contains && el.contains(other)
+        )
+    );
+    const semanticSet = new Set(semanticLeafs);
+
+    const linkedBlocks = [];
+    Array.from(slice.container.querySelectorAll('a[href*="/jobs/"]')).forEach((link) => {
+      if (!isWithinSlice(link, slice)) return;
+      if (isUtilityJobAnchor(link)) return;
+      if (isInsideOtherOpenJobs(link, slice.container)) return;
+      const block = resolveLinkedEntryBlock(link, slice, semanticLeafs, semanticSet);
+      if (block && textOf(block).length >= 15) {
+        linkedBlocks.push(block);
+      }
+    });
+
+    const combined = Array.from(new Set([...semanticLeafs, ...linkedBlocks]));
+    const leafBlocks = sortInDocumentOrder(
+      combined.filter(
+        (el) =>
+          !combined.some(
+            (other) => other !== el && el.contains && el.contains(other)
+          )
+      )
     );
 
     const entries = [];
@@ -628,13 +915,29 @@
     return (endIdx >= 0 ? after.slice(0, endIdx) : after).trim();
   }
 
+  function startsWithMetadataMarker(line) {
+    return /^(?:to\s+freelancer|from\s+freelancer|billed\s*:|fixed[-\s]?price\b|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\b|rating(?:\s+is|\s*:)?|\d(?:\.\d+)?\s*(?:stars?|out\s+of\s+5|of\s+5)|feedback|no\s+feedback|job\s+in\s+progress|in\s+progress|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}\b)/i.test(
+      line
+    );
+  }
+
   function parseClientHistoryFromText(fullText) {
     const segment = sliceClientHistoryText(fullText);
     if (!segment) return [];
 
-    // Prefer blank-line / newline-delimited blocks when present.
-    const lines = segment
-      .replace(/\r\n?/g, "\n")
+    const normalized = segment.replace(/\r\n?/g, "\n");
+    const paragraphs = normalized
+      .split(/\n\s*\n+/)
+      .map((block) => cleanText(block))
+      .filter(Boolean);
+    if (paragraphs.length >= 2 && paragraphs.every((p) => ENTRY_METRIC_RE.test(p))) {
+      return paragraphs
+        .slice(0, HISTORY_ENTRY_LIMIT)
+        .map((chunk) => parseHistoryEntryText(chunk))
+        .filter(Boolean);
+    }
+
+    const lines = normalized
       .split(/\n+/)
       .map((line) => line.trim())
       .filter(Boolean);
@@ -648,16 +951,25 @@
           current = [];
         }
       };
-      const hasMetrics = (str) =>
-        /(?:billed\s*:|fixed[-\s]?price|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*@|stars?\b|out\s+of\s+5|in\s+progress)/i.test(
-          str
-        );
-      lines.forEach((line) => {
-        if (current.length && hasMetrics(current.join(" ")) && !/^(?:to\s+freelancer|from\s+freelancer|billed|fixed[-\s]?price|\d+(?:\.\d+)?\s*(?:hrs?|hours?)|rating|\d(?:\.\d+)?\s*stars?|feedback|no\s+feedback)/i.test(line)) {
-          flush();
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const nextLine = lines[i + 1] || "";
+        const currentHasMetrics = current.length > 0 && ENTRY_METRIC_RE.test(current.join(" "));
+        const lineHasMetrics = ENTRY_METRIC_RE.test(line);
+        const lineIsMeta = startsWithMetadataMarker(line);
+
+        if (currentHasMetrics && !lineIsMeta) {
+          const lineIsCompleteEntry = lineHasMetrics && extractEntryTitleFromText(line).length >= 3;
+          const nextStartsMeta = Boolean(nextLine) && startsWithMetadataMarker(nextLine);
+          const lineLooksSentence =
+            /^["“']/.test(line) ||
+            /[.!?]["”']?$/.test(line);
+          if (lineIsCompleteEntry || (nextStartsMeta && !lineLooksSentence)) {
+            flush();
+          }
         }
         current.push(line);
-      });
+      }
       flush();
     } else {
       // Single-line text: split after each entry's terminal billing/rating marker.
@@ -678,8 +990,12 @@
   function parseClientHistoryEntries(rootNode, fullText) {
     const domEntries = parseClientHistoryFromDom(rootNode);
     if (domEntries.length) return domEntries;
+    const domText =
+      rootNode && rootNode.childNodes && rootNode.childNodes.length
+        ? extractNodeText(rootNode, true)
+        : "";
     return parseClientHistoryFromText(
-      fullText || (rootNode ? textOf(rootNode) : "")
+      domText || fullText || (rootNode ? textOf(rootNode) : "")
     );
   }
 
@@ -702,22 +1018,27 @@
       items.push({ title: cleanTitle, url: url || "", jobId: id });
     };
 
-    const section = findSectionByHeading(
+    const slice = collectSectionSlice(
       rootNode,
       /\bother\s+open\s+jobs\s+by\s+this\s+client\b/i
     );
-    if (section && section.querySelectorAll) {
-      Array.from(section.querySelectorAll('a[href*="/jobs/"]')).forEach((link) => {
-        if (link.closest && link.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) {
-          return;
-        }
+    let sawDomJobLinks = false;
+    if (slice && slice.container && slice.container.querySelectorAll) {
+      Array.from(slice.container.querySelectorAll('a[href*="/jobs/"]')).forEach((link) => {
+        if (!isWithinSlice(link, slice)) return;
+        if (isUtilityJobAnchor(link)) return;
+        sawDomJobLinks = true;
         const url = absoluteUrl(link.getAttribute("href"));
         addItem(textOf(link), url, extractJobIdFromUrl(url));
       });
     }
 
-    if (!items.length) {
-      const source = String(fullText || (rootNode ? textOf(rootNode) : ""));
+    if (!items.length && !sawDomJobLinks) {
+      const domText =
+        rootNode && rootNode.childNodes && rootNode.childNodes.length
+          ? extractNodeText(rootNode, true)
+          : "";
+      const source = String(domText || fullText || (rootNode ? textOf(rootNode) : ""));
       const match = source.match(
         /\bother\s+open\s+jobs\s+by\s+this\s+client(?:\s*\(\s*\d+\s*\))?\s*:?/i
       );
@@ -742,7 +1063,11 @@
   }
 
   function parseClientDetailSignals(rootNode, fullText, currentJobId) {
-    const rawText = fullText || (rootNode ? textOf(rootNode) : "");
+    const domText =
+      rootNode && rootNode.childNodes && rootNode.childNodes.length
+        ? extractNodeText(rootNode, true)
+        : "";
+    const rawText = domText || fullText || (rootNode ? textOf(rootNode) : "");
     const otherOpenJobs = parseOtherOpenJobs(rootNode, rawText, currentJobId);
     const about = parseClientAboutSignals(rootNode, rawText, otherOpenJobs);
     const activity = parseJobActivitySignals(rootNode, rawText);

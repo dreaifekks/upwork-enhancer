@@ -47,23 +47,6 @@
       await savePatch({ theme: controls.theme.value }, false);
     });
 
-    controls.experimentalAutoCollapse.addEventListener("change", async () => {
-      await savePatch(
-        {
-          experimentalAutoCollapse: controls.experimentalAutoCollapse.checked,
-          autoCollapseThreshold: controls.autoCollapseThreshold.value
-        },
-        false
-      );
-    });
-
-    controls.autoCollapseThreshold.addEventListener("change", async () => {
-      await savePatch(
-        { autoCollapseThreshold: controls.autoCollapseThreshold.value },
-        false
-      );
-    });
-
     controls.save.addEventListener("click", async () => {
       await savePatch(readPatch(), true);
     });

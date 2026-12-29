@@ -173,18 +173,25 @@
       );
     }
 
+    const isBaitBudget = Boolean(
+      clientEval.clientIntel && clientEval.clientIntel.budgetAnchor === "bait_budget"
+    );
     if (budget.hourlyBest !== null) {
       if (budget.hourlyBest >= settings.minimumHourlyRate) {
-        matchScore += 10;
-        positiveReasons.push(reason("reason.hourlyStrong"));
+        if (!isBaitBudget) {
+          matchScore += 10;
+          positiveReasons.push(reason("reason.hourlyStrong"));
+        }
       } else {
         matchScore -= 16;
         negativeReasons.push(reason("reason.hourlyWeak"));
       }
     } else if (budget.fixedBudget !== null) {
       if (budget.fixedBudget >= settings.minimumFixedBudget) {
-        matchScore += 10;
-        positiveReasons.push(reason("reason.fixedStrong"));
+        if (!isBaitBudget) {
+          matchScore += 10;
+          positiveReasons.push(reason("reason.fixedStrong"));
+        }
       } else {
         matchScore -= 16;
         negativeReasons.push(reason("reason.fixedWeak"));

@@ -168,7 +168,14 @@
             zombieSignal: intel.zombieSignal,
             openJobs: intel.openJobs,
             jssSignal: intel.jssSignal,
+            lastViewedByClient: rw && rw.lastViewedByClient,
             lastViewedHours: rw && rw.lastViewedHours,
+            invitesSent: rw && rw.invitesSent,
+            unansweredInvites: rw && rw.unansweredInvites,
+            interviewing: rw && rw.interviewing,
+            hiredCount: rw && rw.hiredCount,
+            shortlistedCount: rw && rw.shortlistedCount,
+            archivedCount: rw && rw.archivedCount,
             isScreenedWave: rw && rw.isScreenedWave,
             isLateLocked: rw && rw.isLateLocked
           }
@@ -381,8 +388,10 @@
 
   function getManualCollapseOverride(card, job, result) {
     const key = collapseOverrideKey(job, result);
-    if (key && manualCardCollapseState.has(key)) {
-      return manualCardCollapseState.get(key);
+    if (key) {
+      return manualCardCollapseState.has(key)
+        ? manualCardCollapseState.get(key)
+        : undefined;
     }
     if (card && manualCardElementState.has(card)) {
       return manualCardElementState.get(card);
@@ -392,7 +401,10 @@
 
   function setManualCollapseOverride(card, job, result, collapsed) {
     const key = collapseOverrideKey(job, result);
-    if (key) manualCardCollapseState.set(key, Boolean(collapsed));
+    if (key) {
+      manualCardCollapseState.set(key, Boolean(collapsed));
+      return;
+    }
     if (card && typeof card === "object") {
       manualCardElementState.set(card, Boolean(collapsed));
     }
@@ -554,8 +566,12 @@
   function applyCardCollapseState(card, panel, job, result, opts) {
     const options = opts || {};
     const activeSettings = options.settings || settings;
-    const detailRoot =
-      options.detailRoot !== undefined
+    const autoCollapseEnabled = Boolean(
+      activeSettings && activeSettings.experimentalAutoCollapse === true
+    );
+    const detailRoot = !autoCollapseEnabled
+      ? null
+      : options.detailRoot !== undefined
         ? options.detailRoot
         : hasDom
           ? activeDetailRoot(document)
@@ -698,7 +714,7 @@
         scoreSignature,
         scoreHelp,
         boostBadge,
-        getBoostState: (jobId) => (boostLoader ? boostLoader.get(jobId) : null),
+        getBoostState: (jobId) => (boostBidsEnabled() ? boostLoader.get(jobId) : null),
         requestSidebarBoost,
         boostBidsForAi,
         cacheDetailScore,

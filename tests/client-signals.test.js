@@ -939,3 +939,447 @@ test("covers edge cases: low_history, single_track, jss caution, hired locked, m
   assert.match(zhBar, /雇佣率 20%/);
   assert.match(zhBar, /data-uwe-card-toggle aria-expanded="false">展开</);
 });
+
+function makeMiniDomNode(tagName, opts = {}) {
+  const attrs = new Map(Object.entries(opts.attrs || {}));
+  const childNodes = [];
+  const node = {
+    nodeType: tagName === "#text" ? 3 : 1,
+    tagName: tagName === "#text" ? "" : tagName.toUpperCase(),
+    nodeValue: opts.nodeValue || "",
+    parentElement: null,
+    childNodes,
+    get children() {
+      return childNodes.filter((c) => c.nodeType === 1);
+    },
+    classList: makeClassList(opts.classes || []),
+    get textContent() {
+      if (this.nodeType === 3) return this.nodeValue;
+      return childNodes.map((c) => c.textContent).join("");
+    },
+    getAttribute: (name) => (attrs.has(name) ? attrs.get(name) : null),
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+    hasAttribute: (name) => attrs.has(name),
+    contains(other) {
+      if (other === node) return true;
+      return childNodes.some((c) => c === other || (c.contains && c.contains(other)));
+    },
+    matches(selector) {
+      if (node.nodeType !== 1) return false;
+      return selector.split(",").some((part) => {
+        const s = part.trim();
+        if (s.startsWith(".")) return node.classList.contains(s.slice(1));
+        if (s === 'a[href*="/jobs/"]') {
+          return node.tagName === "A" && String(node.getAttribute("href") || "").includes("/jobs/");
+        }
+        if (s === 'a[href*="/freelancers/"]') {
+          return node.tagName === "A" && String(node.getAttribute("href") || "").includes("/freelancers/");
+        }
+        if (s === "[role='heading']") return node.getAttribute("role") === "heading";
+        if (s === "[aria-label]" || s === "[title]") {
+          return node.hasAttribute(s.slice(1, -1));
+        }
+        if (s.includes("data-test*='history-item'")) {
+          return String(node.getAttribute("data-test") || "").includes("history-item");
+        }
+        return s.toUpperCase() === node.tagName;
+      });
+    },
+    closest(selector) {
+      let cur = node;
+      while (cur) {
+        if (cur.matches && cur.matches(selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    querySelectorAll(selector) {
+      const out = [];
+      const visit = (cur) => {
+        cur.childNodes.forEach((child) => {
+          if (child.nodeType === 1) {
+            if (child.matches(selector)) out.push(child);
+            visit(child);
+          }
+        });
+      };
+      visit(node);
+      return out;
+    },
+    querySelector(selector) {
+      return node.querySelectorAll(selector)[0] || null;
+    },
+    append(...items) {
+      items.forEach((item) => {
+        const child =
+          typeof item === "string"
+            ? makeMiniDomNode("#text", { nodeValue: item })
+            : item;
+        child.parentElement = node;
+        childNodes.push(child);
+      });
+      return node;
+    }
+  };
+  if (opts.children) node.append(...opts.children);
+  return node;
+}
+
+function wireDocumentOrder(root) {
+  const ordered = [];
+  const collect = (cur) => {
+    ordered.push(cur);
+    cur.childNodes.forEach(collect);
+  };
+  collect(root);
+  ordered.forEach((node, idx) => {
+    node.compareDocumentPosition = (other) => {
+      const otherIdx = ordered.indexOf(other);
+      if (otherIdx < 0 || otherIdx === idx) return 0;
+      let mask = otherIdx > idx ? 4 : 2;
+      if (node.contains(other)) mask |= 16;
+      if (other.contains && other.contains(node)) mask |= 8;
+      return mask;
+    };
+  });
+}
+
+test("handles mixed linked div + unlinked article history, adjacent <li>, shared containers, and multiline feedback", () => {
+  // Real-DOM-like tree: adjacent <li> without whitespace + shared parent with Activity, History, and Other Open Jobs
+  const shared = makeMiniDomNode("div", {
+    classes: ["shared"],
+    children: [
+      makeMiniDomNode("h3", { children: ["Activity on this job"] }),
+      makeMiniDomNode("ul", {
+        children: [
+          makeMiniDomNode("li", { children: ["Last viewed by client: 20 hours ago"] }),
+          makeMiniDomNode("li", { children: ["Invites sent: 1"] }),
+          makeMiniDomNode("li", { children: ["5 shortlisted"] })
+        ]
+      }),
+      makeMiniDomNode("h3", { children: ["Client's recent history (2)"] }),
+      makeMiniDomNode("div", {
+        children: [
+          makeMiniDomNode("a", {
+            attrs: { href: "/jobs/~02bad1" },
+            children: ["Legacy API integration"]
+          }),
+          makeMiniDomNode("p", {
+            children: [
+              "3.0 stars. Last viewed by client: 7 days ago. Client was unresponsive and stopped responding."
+            ]
+          })
+        ]
+      }),
+      makeMiniDomNode("article", {
+        children: [
+          makeMiniDomNode("h4", { children: ["Unlinked dashboard task"] }),
+          makeMiniDomNode("p", { children: ["Fixed-price $500.00. 5.0 stars. Smooth delivery."] })
+        ]
+      }),
+      makeMiniDomNode("h3", { children: ["Other open jobs by this client (1)"] }),
+      makeMiniDomNode("ul", {
+        children: [
+          makeMiniDomNode("li", {
+            children: [
+              makeMiniDomNode("a", {
+                attrs: { href: "/jobs/~02current" },
+                children: ["Current Job Title"]
+              })
+            ]
+          })
+        ]
+      })
+    ]
+  });
+  const root = makeMiniDomNode("main", { children: [shared] });
+  wireDocumentOrder(root);
+
+  const detail = clientHistoryParser.parseClientDetailSignals(root, "", "~02current");
+  // Adjacent <li> parsed cleanly without whitespace; history's "7 days ago" did NOT pollute activity
+  assert.equal(detail.lastViewedHours, 20);
+  assert.equal(detail.inviteCount, 1);
+  assert.equal(detail.shortlistedCount, 5);
+  // Both linked <div> and unlinked <article> extracted; Other Open Jobs item NOT counted as history
+  assert.equal(detail.clientHistory.length, 2);
+  assert.equal(detail.clientHistory[0].title, "Legacy API integration");
+  assert.equal(detail.clientHistory[0].minRating, 3);
+  assert.ok(clientSignals.detectJssRedFlags(detail.clientHistory[0].feedbackText).includes("unresponsive"));
+  assert.equal(detail.clientHistory[1].title, "Unlinked dashboard task");
+  assert.equal(detail.clientHistory[1].billedAmount, 500);
+  // Current job link excluded without text-fallback re-adding it as a duplicate
+  assert.equal(detail.otherOpenJobs.length, 0);
+
+  // Scoring that 3-star unresponsive client drops to Pass (never Apply)
+  const scored = scoreJob(
+    {
+      jobId: "~02current",
+      title: "TypeScript Chrome Extension",
+      description: "Build browser extension with TypeScript and automation.",
+      skills: ["Chrome Extension", "TypeScript", "Automation"],
+      hourlyMin: 45,
+      hourlyMax: 65,
+      proposalCount: 4,
+      postedAgeHours: 2,
+      clientPaymentVerified: true,
+      clientRating: 4.9,
+      clientSpend: 25000,
+      clientHireRate: 85,
+      ...detail
+    },
+    defaultSettings.DEFAULT_SETTINGS
+  );
+  assert.equal(scored.recommendedAction, "pass");
+  assert.equal(scored.clientIntel.jssSignal, "red_flag");
+
+  // Pure-text multiline history keeps standalone feedback line after star rating
+  const textEntries = clientHistoryParser.parseClientHistoryEntries(
+    null,
+    [
+      "Client's recent history (2)",
+      "React Dashboard Fix",
+      "10 hrs @ $25.00/hr · Billed: $250.00 · 3.0 stars",
+      "Client was unresponsive and didn't reply for days.",
+      "Next Job Title",
+      "Fixed-price $500.00 · 5.0 stars",
+      "Great client!"
+    ].join("\n")
+  );
+  assert.equal(textEntries.length, 2);
+  assert.equal(textEntries[0].title, "React Dashboard Fix");
+  assert.match(textEntries[0].feedbackText, /unresponsive/i);
+  assert.ok(clientSignals.detectJssRedFlags(textEntries[0].feedbackText).includes("unresponsive"));
+  assert.equal(textEntries[1].title, "Next Job Title");
+  assert.match(textEntries[1].feedbackText, /Great client/);
+});
+
+test("excludes prefix avg hourly rate from job budget, removes bait_budget strong bonus, and prioritizes dev_middleman", () => {
+  // Prefix "Avg hourly rate paid: $38.50/hr" must NOT be read as the job's own hourly budget
+  assert.deepEqual(
+    upworkParser.parseBudgetSignal(
+      "Summary Build a Chrome extension. Payment verified. About the clientAvg hourly rate paid: $38.50/hr"
+    ),
+    { budgetType: "", hourlyMin: null, hourlyMax: null, fixedBudget: null }
+  );
+  assert.deepEqual(
+    upworkParser.parseBudgetSignal(
+      "Summary Build a Chrome extension. About the client $17.44/hr average hourly rate paid"
+    ),
+    { budgetType: "", hourlyMin: null, hourlyMax: null, fixedBudget: null }
+  );
+
+  // Bait budget must NOT keep +10 match bonus or reason.hourlyStrong / reason.fixedStrong
+  const base = {
+    title: "Chrome Extension Engineer",
+    description: "Build TypeScript automation.",
+    skills: ["Chrome Extension", "TypeScript"],
+    hourlyMin: 20,
+    hourlyMax: 60,
+    proposalCount: 4,
+    postedAgeHours: 2,
+    clientPaymentVerified: true,
+    clientRating: 4.9,
+    clientSpend: 30000,
+    clientHireRate: 80
+  };
+  const aligned = scoreJob({ ...base, clientAverageHourlyRate: 45 }, defaultSettings.DEFAULT_SETTINGS);
+  const baited = scoreJob({ ...base, clientAverageHourlyRate: 16.58 }, defaultSettings.DEFAULT_SETTINGS);
+  assert.equal(aligned.positiveReasons.some((r) => r.key === "reason.hourlyStrong"), true);
+  assert.equal(baited.clientIntel.budgetAnchor, "bait_budget");
+  assert.equal(baited.positiveReasons.some((r) => r.key === "reason.hourlyStrong"), false);
+  // 50 + 16 (2 skills) + 10 (hourlyStrong) = 76 vs 50 + 16 - 24 (bait) = 42 -> exact 34-point difference
+  assert.equal(aligned.matchScore - baited.matchScore, 34);
+
+  // 4 cheap fragmented dev entries + 1 design entry (80% dev) classifies as dev_middleman, not direct_owner
+  const mixedMiddleman = scoreJob(
+    {
+      ...base,
+      clientAverageHourlyRate: 45,
+      clientHistory: [
+        { title: "React bug fix", hours: 5, hourlyRate: 18, billedAmount: 90, minRating: 5.0 },
+        { title: "Python script fix", hours: 4, hourlyRate: 16, billedAmount: 64, minRating: 5.0 },
+        { title: "Node.js API tweak", hours: 6, hourlyRate: 19, billedAmount: 114, minRating: 5.0 },
+        { title: "WordPress plugin fix", hours: 5, hourlyRate: 15, billedAmount: 75, minRating: 5.0 },
+        { title: "Logo resize design", hours: 2, hourlyRate: 15, billedAmount: 30, minRating: 5.0 }
+      ]
+    },
+    defaultSettings.DEFAULT_SETTINGS
+  );
+  assert.equal(mixedMiddleman.clientIntel.archetype, "dev_middleman");
+  assert.ok(mixedMiddleman.riskNotes.some((n) => n.key === "reason.clientDevMiddleman"));
+});
+
+test("tracks invite/review changes in scoreSignature and isolates SPA card reuse manual expand overrides", () => {
+  const base = {
+    jobId: "~02inv",
+    title: "TypeScript Chrome Extension",
+    description: "Build browser extension with automation.",
+    skills: ["Chrome Extension", "TypeScript", "Automation"],
+    hourlyMin: 45,
+    hourlyMax: 65,
+    proposalCount: 4,
+    postedAgeHours: 2,
+    lastViewedByClient: "12 hours ago",
+    lastViewedHours: 12,
+    clientPaymentVerified: true,
+    clientRating: 4.9,
+    clientSpend: 25000,
+    clientHireRate: 85
+  };
+  const inv1 = scoreJob({ ...base, inviteCount: 1 }, defaultSettings.DEFAULT_SETTINGS);
+  const inv3 = scoreJob({ ...base, inviteCount: 3 }, defaultSettings.DEFAULT_SETTINGS);
+  assert.notEqual(contentScript.scoreSignature(inv1), contentScript.scoreSignature(inv3));
+
+  const bids17 = { status: "done", bids: [{ amount: 25 }, { amount: 22 }, { amount: 19 }, { amount: 17 }] };
+  assert.equal(
+    clientSignals.evaluateBoostTactic({ ...base, inviteCount: 1 }, inv1, bids17, defaultSettings.DEFAULT_SETTINGS).tactic,
+    "prime_boost"
+  );
+  assert.equal(
+    clientSignals.evaluateBoostTactic({ ...base, inviteCount: 3 }, inv3, bids17, defaultSettings.DEFAULT_SETTINGS).tactic,
+    "organic_only"
+  );
+
+  // SPA card reuse: expanding job A on a card must NOT keep job B expanded when the same DOM node is reused
+  contentScript.clearCaches();
+  const enabled = defaultSettings.normalizeSettings({
+    experimentalAutoCollapse: true,
+    autoCollapseThreshold: 58
+  });
+  const t = makeTranslator("en");
+  const localize = makeLocalizer("en");
+  const sharedCard = makeStubElement({ tagName: "ARTICLE" });
+  const sharedPanel = makeStubElement({ tagName: "DIV", parentElement: sharedCard });
+  const jobA = {
+    jobId: "~02spaA",
+    context: "job",
+    title: "Low job A",
+    fixedBudget: 50,
+    proposalCount: 50,
+    proposalCountBucket: "extreme",
+    clientPaymentVerified: false
+  };
+  const jobB = { ...jobA, jobId: "~02spaB", title: "Low job B" };
+  const resA = scoreJob(jobA, enabled);
+  const resB = scoreJob(jobB, enabled);
+
+  contentScript.applyCardCollapseState(sharedCard, sharedPanel, jobA, resA, {
+    settings: enabled,
+    detailRoot: null,
+    t,
+    localize,
+    boostBadgeHtml: ""
+  });
+  assert.equal(sharedCard.classList.contains("uwe-job-card--collapsed"), true);
+  const toggleBtn = makeStubElement({
+    tagName: "BUTTON",
+    closest: (sel) => (sel === ".uwe-card-panel" ? sharedPanel : null)
+  });
+  contentScript.toggleCardCollapse(toggleBtn, {
+    settings: enabled,
+    detailRoot: null,
+    t,
+    localize,
+    boostBadgeHtml: ""
+  });
+  assert.equal(sharedCard.classList.contains("uwe-job-card--collapsed"), false);
+
+  // Now the SPA reuses sharedCard for a brand-new jobB -> must start collapsed!
+  const stateB = contentScript.applyCardCollapseState(sharedCard, sharedPanel, jobB, resB, {
+    settings: enabled,
+    detailRoot: null,
+    t,
+    localize,
+    boostBadgeHtml: ""
+  });
+  assert.equal(stateB.isCollapsed, true);
+  assert.equal(sharedCard.classList.contains("uwe-job-card--collapsed"), true);
+});
+
+test("recomputes fresh Boost tactic after boostBidsForAi resolves before sending AI_ANALYZE_STREAM", async () => {
+  const sent = [];
+  const settings = defaultSettings.publicSettings({
+    ...defaultSettings.DEFAULT_SETTINGS,
+    api: { enabled: true, baseUrl: "https://api.example.com/v1", model: "demo", apiKey: "k" }
+  });
+  const controller = contentDetailPanel.createDetailPanelController({
+    t: makeTranslator("en"),
+    localize: makeLocalizer("en"),
+    getSettings: () => settings,
+    currentTheme: () => "light",
+    applyTheme: () => {},
+    sendMessage: async (msg) => {
+      sent.push(msg);
+      return { ok: true, text: "Done" };
+    },
+    score: (job) => scoreJob(job, settings),
+    scoreSignature: contentScript.scoreSignature,
+    scoreHelp: () => "",
+    boostBadge: () => "",
+    getBoostState: () => null,
+    requestSidebarBoost: () => {},
+    boostBidsForAi: async () => ({
+      status: "ok",
+      unit: "Connects",
+      topBoostedBids: [60, 50, 45, 41],
+      boostedProposalsInTop: 4
+    }),
+    cacheDetailScore: () => {},
+    cachedListJobForJob: () => null,
+    discoverListJobForDetail: () => null
+  });
+
+  const listeners = new Map();
+  const makeBtn = (name) => ({
+    disabled: false,
+    addEventListener: (type, fn) => listeners.set(`${name}:${type}`, fn),
+    setAttribute: () => {},
+    getAttribute: () => null
+  });
+  const aiBtn = makeBtn("ai");
+  const sidebar = {
+    classList: makeClassList([]),
+    getAttribute: (k) => (k === "data-uwe-ai-job-key" ? "~02ai" : null),
+    querySelector: (sel) => {
+      if (sel === "[data-uwe-ai]") return aiBtn;
+      if (sel === "[data-uwe-toggle]") return makeBtn("toggle");
+      if (sel === "[data-uwe-save]") return makeBtn("save");
+      if (sel === "[data-uwe-status]") return { textContent: "" };
+      if (sel === "[data-uwe-note]") return { value: "" };
+      if (sel === "[data-uwe-tags]") return { value: "" };
+      if (sel === "[data-uwe-ai-result]") return { hidden: false, innerHTML: "" };
+      return null;
+    },
+    querySelectorAll: () => []
+  };
+
+  const job = {
+    jobId: "~02ai",
+    title: "Chrome Extension & Automation",
+    description: "TypeScript browser extension.",
+    skills: ["Chrome Extension", "TypeScript", "Automation"],
+    hourlyMin: 45,
+    hourlyMax: 65,
+    proposalCount: 4,
+    postedAgeHours: 2,
+    lastViewedHours: 3,
+    inviteCount: 0,
+    interviewCount: 0,
+    clientPaymentVerified: true,
+    clientRating: 4.95,
+    clientSpend: 25000,
+    clientHireRate: 85
+  };
+  const result = scoreJob(job, settings);
+  const initialTactic = clientSignals.evaluateBoostTactic(job, result, null, settings);
+  assert.equal(initialTactic.tactic, "prime_boost");
+
+  controller.bindSidebarEvents(sidebar, job, result, initialTactic);
+  await listeners.get("ai:click")({ isTrusted: true });
+
+  const streamReq = sent.find((m) => m.type === "AI_ANALYZE_STREAM");
+  assert.ok(streamReq);
+  // Freshly fetched 4th bid (41 Connects) flips tactic from prime_boost -> organic_only
+  assert.equal(streamReq.job.clientIntel.boostTactic.tactic, "organic_only");
+  assert.equal(streamReq.job.clientIntel.boostTactic.fourthSlotBid, 41);
+});
