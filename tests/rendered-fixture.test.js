@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -68,6 +68,8 @@ test("renders score context labels for job cards and client history", (t) => {
     );
     assert.match(result.stdout, /class="uwe-client-intel"/);
     assert.match(result.stdout, /Direct Founder/);
+    assert.match(result.stdout, /dev · design · growth/);
+    assert.match(result.stdout, /\$35\/hr median/);
     assert.match(result.stdout, /data-uwe-ai(=""|) disabled(=""|)/);
     assert.doesNotMatch(result.stdout, />Job<\/span>/);
     assert.match(
@@ -413,6 +415,170 @@ test("parses visible freelancer profile data", (t) => {
     assert.match(result.stdout, /OpenAI API/);
     assert.match(result.stdout, /AI customer support chatbot/);
     assert.match(result.stdout, /Chinese: Native or Bilingual/);
+  } finally {
+    rmSync(profileDir, { recursive: true, force: true });
+  }
+});
+
+test("flags JSS red-flag history and folds AI gate on split-div and referrer-query DOM in Chrome", (t) => {
+  if (process.env.UWE_RUN_BROWSER_SMOKE !== "1") {
+    t.skip("set UWE_RUN_BROWSER_SMOKE=1 to run the local Chrome fixture render");
+    return;
+  }
+
+  const chrome = findChrome();
+  if (!chrome) {
+    t.skip("Chrome executable not found for rendered fixture smoke test");
+    return;
+  }
+
+  const profileDir = mkdtempSync(join(tmpdir(), "uwe-chrome-profile-"));
+  try {
+    const baseHtml = readFileSync("tests/fixtures/mock-upwork.html", "utf8");
+    const mutatedHtml = baseHtml
+      .replace(/href="\.\.\/\.\.\/src\//g, `href="file://${resolve("src")}/`)
+      .replace(/src="\.\.\/\.\.\/src\//g, `src="file://${resolve("src")}/`)
+      .replace(
+        "Great rendering work with clear communication.",
+        "Client was unresponsive and didn't reply."
+      )
+      .replace(
+        /<article class="history-item">\s*<a data-cy="job-title" href="\/jobs\/~024444444">[\s\S]*?<\/article>/,
+        `<article class="history-item">
+          <div>
+            <a data-cy="job-title" href="/jobs/~024444444">Telegram Bot for AI Assistant</a>
+            Billed: <a href="/freelancers/~0165dbd59845afa942/?referrer_url_path=/jobs/~024444444">Aleksei N.</a> $706.23. Fixed-price $706.23.
+          </div>
+          <div>3.0 stars. Client kept changing requirements.</div>
+        </article>`
+      )
+      .replace(
+        "</body>",
+        `<script>
+          document.documentElement.setAttribute(
+            "data-probe-history-count",
+            String(window.UpworkEnhancer.parseJobDetail(document).clientHistory.length)
+          );
+        </script></body>`
+      );
+    const tempHtmlPath = join(profileDir, "jss-red-flag-detail.html");
+    writeFileSync(tempHtmlPath, mutatedHtml, "utf8");
+
+    const result = spawnSync(
+      chrome,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--allow-file-access-from-files",
+        `--user-data-dir=${profileDir}`,
+        "--virtual-time-budget=2000",
+        "--dump-dom",
+        `file://${tempHtmlPath}`
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15000
+      }
+    );
+
+    assert.equal(
+      result.status,
+      0,
+      result.stderr || result.stdout || "Chrome JSS red-flag render failed"
+    );
+    assert.match(result.stdout, /data-probe-history-count="3"/);
+    assert.match(result.stdout, /class="uwe-action uwe-action--pass[^"]*"[^>]*>Pass</);
+    assert.match(result.stdout, /JSS Red Flag/);
+    assert.match(result.stdout, /<details class="uwe-ai-funnel" data-uwe-ai-gate(="")?>/);
+    assert.match(
+      result.stdout,
+      /class="uwe-card-panel uwe-card-panel--pass[^"]*"[^>]* data-uwe-job-id="~021111111"[^>]* data-uwe-score-source="detail"/
+    );
+  } finally {
+    rmSync(profileDir, { recursive: true, force: true });
+  }
+});
+
+test("auto-collapses low-score feed cards in Chrome without collapsing high-score or history cards and toggles in place", (t) => {
+  if (process.env.UWE_RUN_BROWSER_SMOKE !== "1") {
+    t.skip("set UWE_RUN_BROWSER_SMOKE=1 to run the local Chrome fixture render");
+    return;
+  }
+
+  const chrome = findChrome();
+  if (!chrome) {
+    t.skip("Chrome executable not found for rendered fixture smoke test");
+    return;
+  }
+
+  const profileDir = mkdtempSync(join(tmpdir(), "uwe-chrome-profile-"));
+  try {
+    const baseHtml = readFileSync("tests/fixtures/mock-upwork.html", "utf8");
+    const autoCollapseHtml = baseHtml
+      .replace(/href="\.\.\/\.\.\/src\//g, `href="file://${resolve("src")}/`)
+      .replace(/src="\.\.\/\.\.\/src\//g, `src="file://${resolve("src")}/`)
+      .replace(
+        '<script src="file://' + resolve("src") + '/shared/defaultSettings.js"></script>',
+        `<script src="file://${resolve("src")}/shared/defaultSettings.js"></script>
+        <script>
+          window.UpworkEnhancer.DEFAULT_SETTINGS.experimentalAutoCollapse = true;
+          window.UpworkEnhancer.DEFAULT_SETTINGS.autoCollapseThreshold = 58;
+        </script>`
+      )
+      .replace(
+        "</body>",
+        `<script>
+          window.setTimeout(() => {
+            const highCard = document.querySelector('[data-ev-job-uid="~021111111"]');
+            const lowCard = document.querySelector('[data-ev-job-uid="~022222222"]');
+            const historyItem = document.querySelector('.history-item');
+            const wasCollapsed = lowCard.classList.contains('uwe-job-card--collapsed');
+            const toggle = lowCard.querySelector('[data-uwe-card-toggle]');
+            if (toggle) toggle.click();
+            const expandedAfterClick = !lowCard.classList.contains('uwe-job-card--collapsed');
+            document.documentElement.setAttribute(
+              'data-probe-collapse',
+              [
+                wasCollapsed,
+                expandedAfterClick,
+                !highCard.classList.contains('uwe-job-card--collapsed'),
+                !historyItem.classList.contains('uwe-job-card--collapsed')
+              ].join(',')
+            );
+          }, 900);
+        </script></body>`
+      );
+    const tempHtmlPath = join(profileDir, "auto-collapse-feed.html");
+    writeFileSync(tempHtmlPath, autoCollapseHtml, "utf8");
+
+    const result = spawnSync(
+      chrome,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--allow-file-access-from-files",
+        `--user-data-dir=${profileDir}`,
+        "--virtual-time-budget=2000",
+        "--dump-dom",
+        `file://${tempHtmlPath}`
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15000
+      }
+    );
+
+    assert.equal(
+      result.status,
+      0,
+      result.stderr || result.stdout || "Chrome auto-collapse render failed"
+    );
+    assert.match(result.stdout, /data-probe-collapse="true,true,true,true"/);
+    assert.match(result.stdout, /data-uwe-card-toggle="" aria-expanded="true">Collapse</);
   } finally {
     rmSync(profileDir, { recursive: true, force: true });
   }

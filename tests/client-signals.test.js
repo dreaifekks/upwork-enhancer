@@ -969,11 +969,20 @@ function makeMiniDomNode(tagName, opts = {}) {
       return selector.split(",").some((part) => {
         const s = part.trim();
         if (s.startsWith(".")) return node.classList.contains(s.slice(1));
+        if (s === "a[href]") {
+          return node.tagName === "A" && node.hasAttribute("href");
+        }
         if (s === 'a[href*="/jobs/"]') {
           return node.tagName === "A" && String(node.getAttribute("href") || "").includes("/jobs/");
         }
         if (s === 'a[href*="/freelancers/"]') {
           return node.tagName === "A" && String(node.getAttribute("href") || "").includes("/freelancers/");
+        }
+        if (s === '[data-cy="job-title"]') {
+          return node.getAttribute("data-cy") === "job-title";
+        }
+        if (s === '[data-test*="job-title"]') {
+          return String(node.getAttribute("data-test") || "").includes("job-title");
         }
         if (s === "[role='heading']") return node.getAttribute("role") === "heading";
         if (s === "[aria-label]" || s === "[title]") {
@@ -1057,7 +1066,7 @@ test("handles mixed linked div + unlinked article history, adjacent <li>, shared
           makeMiniDomNode("li", { children: ["5 shortlisted"] })
         ]
       }),
-      makeMiniDomNode("h3", { children: ["Client's recent history (2)"] }),
+      makeMiniDomNode("h3", { children: ["Client's recent history (3)"] }),
       makeMiniDomNode("div", {
         children: [
           makeMiniDomNode("a", {
@@ -1068,6 +1077,28 @@ test("handles mixed linked div + unlinked article history, adjacent <li>, shared
             children: [
               "3.0 stars. Last viewed by client: 7 days ago. Client was unresponsive and stopped responding."
             ]
+          })
+        ]
+      }),
+      makeMiniDomNode("article", {
+        classes: ["history-item"],
+        children: [
+          makeMiniDomNode("div", {
+            children: [
+              makeMiniDomNode("a", {
+                attrs: { "data-cy": "job-title", href: "/jobs/~02split" },
+                children: ["Split-div design sprint"]
+              }),
+              " Billed: ",
+              makeMiniDomNode("a", {
+                attrs: { href: "/freelancers/~019b5fabdfb27e5ad7/?referrer_url_path=/jobs/~02split" },
+                children: ["Yuriy L."]
+              }),
+              " $500.00. Fixed-price $500.00."
+            ]
+          }),
+          makeMiniDomNode("div", {
+            children: ["4.2 stars. Client kept changing requirements"]
           })
         ]
       }),
@@ -1100,13 +1131,18 @@ test("handles mixed linked div + unlinked article history, adjacent <li>, shared
   assert.equal(detail.lastViewedHours, 20);
   assert.equal(detail.inviteCount, 1);
   assert.equal(detail.shortlistedCount, 5);
-  // Both linked <div> and unlinked <article> extracted; Other Open Jobs item NOT counted as history
-  assert.equal(detail.clientHistory.length, 2);
+  // Linked <div>, split-div <article> with /freelancers/?referrer_url_path=/jobs/~..., and unlinked <article> stay intact (3 entries, never fractured into 4-5)
+  assert.equal(detail.clientHistory.length, 3);
   assert.equal(detail.clientHistory[0].title, "Legacy API integration");
   assert.equal(detail.clientHistory[0].minRating, 3);
   assert.ok(clientSignals.detectJssRedFlags(detail.clientHistory[0].feedbackText).includes("unresponsive"));
-  assert.equal(detail.clientHistory[1].title, "Unlinked dashboard task");
+  assert.equal(detail.clientHistory[1].title, "Split-div design sprint");
+  assert.equal(detail.clientHistory[1].freelancerKey, "~019b5fabdfb27e5ad7");
   assert.equal(detail.clientHistory[1].billedAmount, 500);
+  assert.equal(detail.clientHistory[1].minRating, 4.2);
+  assert.ok(clientSignals.detectJssRedFlags(detail.clientHistory[1].feedbackText).includes("scope creep"));
+  assert.equal(detail.clientHistory[2].title, "Unlinked dashboard task");
+  assert.equal(detail.clientHistory[2].billedAmount, 500);
   // Current job link excluded without text-fallback re-adding it as a duplicate
   assert.equal(detail.otherOpenJobs.length, 0);
 
@@ -1132,21 +1168,24 @@ test("handles mixed linked div + unlinked article history, adjacent <li>, shared
   assert.equal(scored.recommendedAction, "pass");
   assert.equal(scored.clientIntel.jssSignal, "red_flag");
 
-  // Pure-text multiline history keeps standalone feedback line after star rating
+  // Pure-text multiline history keeps unpunctuated feedback both after and before metadata/settlement
   const textEntries = clientHistoryParser.parseClientHistoryEntries(
     null,
     [
       "Client's recent history (2)",
-      "React Dashboard Fix",
-      "10 hrs @ $25.00/hr · Billed: $250.00 · 3.0 stars",
-      "Client was unresponsive and didn't reply for days.",
+      "Website Redesign",
+      "5.0 stars",
+      "Client was unresponsive",
+      "To freelancer: Sasha K.",
+      "Fixed-price $500",
       "Next Job Title",
       "Fixed-price $500.00 · 5.0 stars",
-      "Great client!"
+      "Great client"
     ].join("\n")
   );
   assert.equal(textEntries.length, 2);
-  assert.equal(textEntries[0].title, "React Dashboard Fix");
+  assert.equal(textEntries[0].title, "Website Redesign");
+  assert.equal(textEntries[0].billedAmount, 500);
   assert.match(textEntries[0].feedbackText, /unresponsive/i);
   assert.ok(clientSignals.detectJssRedFlags(textEntries[0].feedbackText).includes("unresponsive"));
   assert.equal(textEntries[1].title, "Next Job Title");

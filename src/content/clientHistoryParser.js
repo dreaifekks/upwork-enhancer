@@ -14,6 +14,12 @@
   ]);
   const ENTRY_METRIC_RE =
     /(?:billed\s*:|fixed[-\s]?price|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*@|stars?\b|out\s+of\s+5|of\s+5|rating(?:\s+is|\s*:)\s*\d|in\s+progress)/i;
+  const CONTRACT_SETTLEMENT_RE =
+    /(?:billed\s*:|fixed[-\s]?price|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*@|\bin\s+progress\b)/i;
+  const SEMANTIC_ENTRY_SELECTOR =
+    ".history-item, article, li, [data-test*='history-item'], [data-test*='feedback-item'], .air3-card-section, .up-card-section";
+  const SEMANTIC_ITEM_SELECTOR =
+    ".history-item, article, li, [data-test*='history-item'], [data-test*='feedback-item']";
 
   function cleanText(value) {
     return String(value || "")
@@ -105,24 +111,38 @@
     }
   }
 
-  function extractJobIdFromUrl(url) {
-    const source = String(url || "");
-    const tildeMatch = source.match(/~[A-Za-z0-9_]+/);
-    if (tildeMatch) return tildeMatch[0];
+  function jobPathnameOf(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
     try {
-      const parsed = new URL(
-        source,
+      const base =
         root.location && root.location.href
           ? root.location.href
-          : "https://www.upwork.com/"
-      );
-      const pathMatch = parsed.pathname.match(/^\/jobs\/([^/?#]+)/);
-      if (pathMatch) return decodeURIComponent(pathMatch[1]);
+          : "https://www.upwork.com/";
+      return new URL(raw, base).pathname || "";
     } catch (_) {
-      const pathMatch = source.match(/^\/jobs\/([^/?#]+)/);
-      if (pathMatch) return decodeURIComponent(pathMatch[1]);
+      return raw.split(/[?#]/)[0] || "";
     }
-    return "";
+  }
+
+  function isJobPathnameUrl(value) {
+    const pathname = jobPathnameOf(value);
+    return (
+      /^\/jobs\/[^/?#]+/i.test(pathname) ||
+      /\/details\/~[A-Za-z0-9_]+/i.test(pathname)
+    );
+  }
+
+  function extractJobIdFromUrl(url) {
+    const source = String(url || "").trim();
+    if (!source) return "";
+    if (/^~[A-Za-z0-9_]+$/.test(source)) return source;
+    if (!isJobPathnameUrl(source)) return "";
+    const pathname = jobPathnameOf(source);
+    const tildeMatch = pathname.match(/~[A-Za-z0-9_]+/);
+    if (tildeMatch) return tildeMatch[0];
+    const pathMatch = pathname.match(/^\/jobs\/([^/?#]+)/i);
+    return pathMatch ? decodeURIComponent(pathMatch[1]) : "";
   }
 
   function parseMoney(raw) {
@@ -567,7 +587,9 @@
     const cutoff = text.search(
       /\b(?:(?:to|from)\s+freelancer\s*:|(?:client|freelancer)\s+feedback\s*:|no\s+feedback\b|billed\s*:|fixed[-\s]?price\b|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*@|job\s+in\s+progress\b|in\s+progress\b|rating(?:\s+is)?\s*:?\s*\d\b|\d(?:\.\d+)?\s*(?:stars?|out\s+of\s+5|of\s+5)\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{4}\b)/i
     );
-    const candidate = cleanText(cutoff > 0 ? text.slice(0, cutoff) : text.slice(0, 140));
+    const candidate = cleanText(
+      cutoff === 0 ? "" : cutoff > 0 ? text.slice(0, cutoff) : text.slice(0, 140)
+    );
     return candidate.replace(/[-|:•·]+$/, "").trim();
   }
 
@@ -712,23 +734,44 @@
     return { freelancerKey, freelancerName };
   }
 
+  function isJobAnchor(link) {
+    if (!link || !link.getAttribute) return false;
+    if (link.closest && link.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) {
+      return false;
+    }
+    if (isUtilityJobAnchor(link)) return false;
+    return isJobPathnameUrl(link.getAttribute("href"));
+  }
+
+  function jobAnchorsIn(node) {
+    if (!node || !node.querySelectorAll) return [];
+    return Array.from(node.querySelectorAll("a[href]")).filter(isJobAnchor);
+  }
+
   function extractDomEntryTitle(node) {
     if (!node || !node.querySelector) return "";
-    const selectors = [
-      '[data-cy="job-title"]',
-      '[data-test*="job-title"]',
-      'a[href*="/jobs/"]',
-      "h3",
-      "h4",
-      "h5",
-      "strong"
-    ];
-    for (const selector of selectors) {
+    for (const selector of ['[data-cy="job-title"]', '[data-test*="job-title"]']) {
       const el = node.querySelector(selector);
-      if (!el) continue;
-      if (el.closest && el.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) continue;
+      if (!el || (el.closest && el.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge"))) {
+        continue;
+      }
       const href = el.getAttribute ? String(el.getAttribute("href") || "") : "";
-      if (/\/freelancers\//i.test(href)) continue;
+      if (href && !isJobPathnameUrl(href)) continue;
+      const val = cleanText(textOf(el));
+      if (val && !/^open job\b/i.test(val) && !/^(?:to|from)\s+freelancer\b/i.test(val)) {
+        return val;
+      }
+    }
+    const jobLink = jobAnchorsIn(node)[0];
+    if (jobLink) {
+      const val = cleanText(textOf(jobLink));
+      if (val && !/^(?:to|from)\s+freelancer\b/i.test(val)) return val;
+    }
+    for (const selector of ["h3", "h4", "h5", "strong"]) {
+      const el = node.querySelector(selector);
+      if (!el || (el.closest && el.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge"))) {
+        continue;
+      }
       const val = cleanText(textOf(el));
       if (val && !/^open job\b/i.test(val) && !/^(?:to|from)\s+freelancer\b/i.test(val)) {
         return val;
@@ -765,13 +808,10 @@
   }
 
   function countDistinctJobLinks(node) {
-    if (!node || !node.querySelectorAll) return 0;
     const keys = new Set();
-    Array.from(node.querySelectorAll('a[href*="/jobs/"]')).forEach((link) => {
-      if (link.closest && link.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) return;
-      if (isUtilityJobAnchor(link)) return;
+    jobAnchorsIn(node).forEach((link) => {
       const href = String(link.getAttribute("href") || "");
-      const key = extractJobIdFromUrl(href) || href;
+      const key = extractJobIdFromUrl(href) || jobPathnameOf(href);
       if (key) keys.add(key);
     });
     return keys.size;
@@ -784,19 +824,31 @@
     ).some((el) => MAJOR_SECTION_HEADING_RE.test(textOf(el)));
   }
 
-  function resolveLinkedEntryBlock(link, slice, semanticCandidates, semanticSet) {
+  function looksLikeDistinctTitledNode(node) {
+    const text = textOf(node);
+    if (text.length < 15 || !ENTRY_METRIC_RE.test(text)) return false;
+    return Boolean(extractDomEntryTitle(node)) || extractEntryTitleFromText(text).length >= 3;
+  }
+
+  function isMultiEntrySemanticWrapper(el) {
+    if (countDistinctJobLinks(el) > 1) return true;
+    if (!el || !el.querySelectorAll) return false;
+    const subItems = Array.from(el.querySelectorAll(SEMANTIC_ITEM_SELECTOR)).filter(
+      (child) => child !== el && looksLikeDistinctTitledNode(child)
+    );
+    const topSubItems = subItems.filter(
+      (child) => !subItems.some((parent) => parent !== child && parent.contains && parent.contains(child))
+    );
+    return topSubItems.length >= 2;
+  }
+
+  function resolveOrphanLinkedEntryBlock(link, slice, semanticBlocks) {
     let best = link;
     let cur = link.parentElement;
     while (cur && cur !== slice.container && isWithinSlice(cur, slice)) {
       if (containsMajorHeading(cur)) break;
       if (countDistinctJobLinks(cur) > 1) break;
-      if (
-        semanticCandidates.some(
-          (candidate) => candidate !== cur && cur.contains && cur.contains(candidate)
-        )
-      ) {
-        break;
-      }
+      if (semanticBlocks.some((sem) => cur.contains && cur.contains(sem))) break;
       if (
         best !== link &&
         ENTRY_METRIC_RE.test(textOf(best)) &&
@@ -805,21 +857,12 @@
           (child) =>
             child !== best &&
             !(child.contains && child.contains(best)) &&
-            ENTRY_METRIC_RE.test(textOf(child))
+            looksLikeDistinctTitledNode(child)
         )
       ) {
         break;
       }
       best = cur;
-      if (
-        semanticSet.has(cur) ||
-        (cur.matches &&
-          cur.matches(
-            ".history-item, article, li, [data-test*='history-item'], [data-test*='feedback-item'], .air3-card-section, .up-card-section"
-          ))
-      ) {
-        break;
-      }
       cur = cur.parentElement;
     }
     return best;
@@ -845,48 +888,40 @@
     if (!slice || !slice.container || !slice.container.querySelectorAll) return [];
 
     const semanticCandidates = Array.from(
-      slice.container.querySelectorAll(
-        ".history-item, article, li, [data-test*='history-item'], [data-test*='feedback-item'], .air3-card-section, .up-card-section"
-      )
+      slice.container.querySelectorAll(SEMANTIC_ENTRY_SELECTOR)
     ).filter((el) => {
       if (el === slice.container) return false;
       if (!isWithinSlice(el, slice)) return false;
       if (containsMajorHeading(el)) return false;
       if (isInsideOtherOpenJobs(el, slice.container)) return false;
-      return textOf(el).length >= 15;
+      if (textOf(el).length < 15) return false;
+      return !isMultiEntrySemanticWrapper(el);
     });
 
-    const semanticLeafs = semanticCandidates.filter(
+    const semanticBlocks = semanticCandidates.filter(
       (el) =>
         !semanticCandidates.some(
-          (other) => other !== el && el.contains && el.contains(other)
+          (parent) => parent !== el && parent.contains && parent.contains(el)
         )
     );
-    const semanticSet = new Set(semanticLeafs);
 
-    const linkedBlocks = [];
-    Array.from(slice.container.querySelectorAll('a[href*="/jobs/"]')).forEach((link) => {
+    const orphanLinkedBlocks = [];
+    jobAnchorsIn(slice.container).forEach((link) => {
       if (!isWithinSlice(link, slice)) return;
-      if (isUtilityJobAnchor(link)) return;
       if (isInsideOtherOpenJobs(link, slice.container)) return;
-      const block = resolveLinkedEntryBlock(link, slice, semanticLeafs, semanticSet);
+      if (semanticBlocks.some((sem) => sem.contains && sem.contains(link))) return;
+      const block = resolveOrphanLinkedEntryBlock(link, slice, semanticBlocks);
       if (block && textOf(block).length >= 15) {
-        linkedBlocks.push(block);
+        orphanLinkedBlocks.push(block);
       }
     });
 
-    const combined = Array.from(new Set([...semanticLeafs, ...linkedBlocks]));
-    const leafBlocks = sortInDocumentOrder(
-      combined.filter(
-        (el) =>
-          !combined.some(
-            (other) => other !== el && el.contains && el.contains(other)
-          )
-      )
+    const entryBlocks = sortInDocumentOrder(
+      Array.from(new Set([...semanticBlocks, ...orphanLinkedBlocks]))
     );
 
     const entries = [];
-    for (const block of leafBlocks) {
+    for (const block of entryBlocks) {
       if (entries.length >= HISTORY_ENTRY_LIMIT) break;
       const entryText = textOf(block);
       if (/^other\s+open\s+jobs\s+by\s+this\s+client\b/i.test(entryText)) break;
@@ -921,6 +956,22 @@
     );
   }
 
+  function upcomingBlockHasSettlement(lines, startIndex) {
+    let seenToFreelancer = false;
+    for (let j = startIndex; j < lines.length; j += 1) {
+      const candidate = lines[j];
+      if (CONTRACT_SETTLEMENT_RE.test(candidate)) return true;
+      if (/^to\s+freelancer\b/i.test(candidate)) seenToFreelancer = true;
+      if (!startsWithMetadataMarker(candidate)) {
+        const following = lines[j + 1] || "";
+        if (CONTRACT_SETTLEMENT_RE.test(following)) return true;
+        if (!seenToFreelancer && /^to\s+freelancer\b/i.test(following)) continue;
+        break;
+      }
+    }
+    return false;
+  }
+
   function parseClientHistoryFromText(fullText) {
     const segment = sliceClientHistoryText(fullText);
     if (!segment) return [];
@@ -930,7 +981,10 @@
       .split(/\n\s*\n+/)
       .map((block) => cleanText(block))
       .filter(Boolean);
-    if (paragraphs.length >= 2 && paragraphs.every((p) => ENTRY_METRIC_RE.test(p))) {
+    if (
+      paragraphs.length >= 2 &&
+      paragraphs.every((p) => CONTRACT_SETTLEMENT_RE.test(p))
+    ) {
       return paragraphs
         .slice(0, HISTORY_ENTRY_LIMIT)
         .map((chunk) => parseHistoryEntryText(chunk))
@@ -944,6 +998,7 @@
 
     let chunks = [];
     if (lines.length >= 2) {
+      const anySettlement = lines.some((l) => CONTRACT_SETTLEMENT_RE.test(l));
       let current = [];
       const flush = () => {
         if (current.length) {
@@ -954,17 +1009,25 @@
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i];
         const nextLine = lines[i + 1] || "";
-        const currentHasMetrics = current.length > 0 && ENTRY_METRIC_RE.test(current.join(" "));
-        const lineHasMetrics = ENTRY_METRIC_RE.test(line);
+        const currentText = current.join(" ");
+        const currentHasMetrics = current.length > 0 && ENTRY_METRIC_RE.test(currentText);
+        const currentHasSettlement =
+          current.length > 0 &&
+          (anySettlement ? CONTRACT_SETTLEMENT_RE.test(currentText) : currentHasMetrics);
         const lineIsMeta = startsWithMetadataMarker(line);
 
         if (currentHasMetrics && !lineIsMeta) {
-          const lineIsCompleteEntry = lineHasMetrics && extractEntryTitleFromText(line).length >= 3;
-          const nextStartsMeta = Boolean(nextLine) && startsWithMetadataMarker(nextLine);
-          const lineLooksSentence =
-            /^["“']/.test(line) ||
-            /[.!?]["”']?$/.test(line);
-          if (lineIsCompleteEntry || (nextStartsMeta && !lineLooksSentence)) {
+          const lineIsCompleteEntry =
+            (anySettlement ? CONTRACT_SETTLEMENT_RE.test(line) : ENTRY_METRIC_RE.test(line)) &&
+            extractEntryTitleFromText(line).length >= 3;
+          const nextStartsNewContract =
+            currentHasSettlement &&
+            Boolean(nextLine) &&
+            startsWithMetadataMarker(nextLine) &&
+            (upcomingBlockHasSettlement(lines, i + 1) ||
+              (/\bto\s+freelancer\b/i.test(currentText) &&
+                /^to\s+freelancer\b/i.test(nextLine)));
+          if (lineIsCompleteEntry || nextStartsNewContract) {
             flush();
           }
         }
@@ -1024,9 +1087,8 @@
     );
     let sawDomJobLinks = false;
     if (slice && slice.container && slice.container.querySelectorAll) {
-      Array.from(slice.container.querySelectorAll('a[href*="/jobs/"]')).forEach((link) => {
+      jobAnchorsIn(slice.container).forEach((link) => {
         if (!isWithinSlice(link, slice)) return;
-        if (isUtilityJobAnchor(link)) return;
         sawDomJobLinks = true;
         const url = absoluteUrl(link.getAttribute("href"));
         addItem(textOf(link), url, extractJobIdFromUrl(url));
