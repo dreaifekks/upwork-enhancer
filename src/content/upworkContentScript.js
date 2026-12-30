@@ -21,6 +21,13 @@
       ? require("./contentDetailPanel.js")
       : UWE;
 
+  const clientSignals =
+    UWE.describeBoostBadge
+      ? UWE
+      : typeof module !== "undefined" && module.exports && typeof require === "function"
+      ? require("../scoring/clientSignals.js")
+      : UWE;
+
   let settings = UWE.publicSettings
     ? UWE.publicSettings(UWE.DEFAULT_SETTINGS)
     : UWE.DEFAULT_SETTINGS || { language: "en", theme: "auto", weights: {}, thresholds: {}, api: {} };
@@ -37,6 +44,7 @@
   const priorityBoostJobs = new Set();
   let sidebarBoostJobId = "";
   const DETAIL_SCORE_CACHE_MAX = 30;
+  const LIST_CACHE_MAX = 120;
 
   const boostLoader =
     UWE.boostBids && UWE.boostBids.createBoostLoader
@@ -91,6 +99,23 @@
     return helpers.scoreHelp(metric, result, settings, t);
   }
 
+  function clientNumsBadges(job, result, opts) {
+    if (!clientSignals.buildListHardNumbers) return "";
+    const options = opts || {};
+    const chips = clientSignals.buildListHardNumbers(job, result, options.settings || settings, options.t || t);
+    if (!Array.isArray(chips) || !chips.length) return "";
+    const itemsHtml = chips
+      .map((chip) => {
+        const classes = ["uwe-num-chip", chip.tone && `uwe-tone--${chip.tone}`, chip.help && "uwe-score-help"].filter(Boolean).join(" ");
+        const helpAttrs = chip.help ? ' tabindex="0" role="button"' : "";
+        const tipHtml = chip.help && helpers.scoreTip ? helpers.scoreTip(chip.help) : "";
+        const flagHtml = chip.tone === "weak" ? '<i class="uwe-flag" aria-hidden="true"></i>' : "";
+        return `<span class="${classes}" data-uwe-num-chip="${helpers.escapeHtml(chip.kind)}"${helpAttrs}>${flagHtml}<span>${helpers.escapeHtml(chip.text)}</span>${tipHtml}</span>`;
+      })
+      .join("");
+    return `<span class="uwe-client-nums" data-uwe-client-nums>${itemsHtml}</span>`;
+  }
+
   function renderCardBadgesHtml(job, result, opts) {
     const options = opts || {};
     const translate = options.t || t;
@@ -98,14 +123,15 @@
     const activeSettings = options.settings || settings;
     const helpFn = options.scoreHelp || ((metric, res) => helpers.scoreHelp(metric, res, activeSettings, translate));
     const boostHtml = typeof options.boostBadge === "function"
-      ? options.boostBadge(result.jobId)
+      ? options.boostBadge(result.jobId, job, result, options)
       : options.boostBadgeHtml !== undefined
       ? options.boostBadgeHtml
-      : boostBadge(result.jobId);
+      : boostBadge(result.jobId, job, result, options);
     return [
       helpers.contextBadge(job, translate),
       helpers.verdictBadge(result, { t: translate, localize: loc, scoreHelp: helpFn, settings: activeSettings }),
       helpers.metricBadges(result, { t: translate, scoreHelp: helpFn, settings: activeSettings }),
+      clientNumsBadges(job, result, options),
       boostHtml
     ].join("");
   }
@@ -124,7 +150,9 @@
   function normalizedJobKey(value) {
     const raw = String(value || "").trim();
     if (!raw) return "";
-    return (UWE.extractJobIdFromUrl && UWE.extractJobIdFromUrl(raw)) || raw;
+    if (UWE.extractJobIdFromUrl) return UWE.extractJobIdFromUrl(raw) || raw;
+    const tilde = raw.match(/~[A-Za-z0-9_]+/);
+    return tilde ? tilde[0] : raw;
   }
 
   function detailCacheKeys(job, result) {
@@ -165,6 +193,7 @@
             budgetAnchor: intel.budgetAnchor,
             medianPaidHourly: intel.medianPaidHourly,
             avgPaidHourly: intel.avgPaidHourly,
+            medianBilledAmount: intel.medianBilledAmount,
             zombieSignal: intel.zombieSignal,
             openJobs: intel.openJobs,
             jssSignal: intel.jssSignal,
@@ -221,7 +250,7 @@
       listJobCache.delete(key);
       listJobCache.set(key, job);
     });
-    while (listJobCache.size > DETAIL_SCORE_CACHE_MAX * 2) {
+    while (listJobCache.size > LIST_CACHE_MAX) {
       listJobCache.delete(listJobCache.keys().next().value);
     }
   }
@@ -235,10 +264,23 @@
     return null;
   }
 
+  function liveCardStateForJobId(value) {
+    if (!hasDom) return null;
+    const key = normalizedJobKey(value);
+    if (!key) return null;
+    for (const panel of document.querySelectorAll(".uwe-card-panel[data-uwe-job-id]")) {
+      if (normalizedJobKey(panel.getAttribute("data-uwe-job-id")) !== key) continue;
+      const state = cardRenderState.get(panel);
+      if (state) return state;
+    }
+    return null;
+  }
+
   function clearCaches() {
     detailScoreCache.clear();
     listJobCache.clear();
     manualCardCollapseState.clear();
+    visibleBoostJobs.clear();
   }
 
   function discoverListJobForDetail(job) {
@@ -260,21 +302,34 @@
     return Boolean(boostLoader) && settings.showBoostBids !== false;
   }
 
-  function boostBadge(jobId) {
-    if (!boostBidsEnabled() || !boostLoader.jobRef(jobId)) return "";
-    const state = boostLoader.get(jobId);
-    let value = "…";
-    let help = t("boost.loading");
-    if (state && state.status === "done") {
-      value = state.bids.length ? UWE.boostBids.formatBids(state.bids) : "—";
-      help = state.bids.length ? t("boost.help") : t("boost.none");
-    } else if (state && state.status === "error") {
-      value = "—";
-      help = t("boost.error", { error: state.error });
+  function boostBadge(jobId, jobArg, resultArg, opts) {
+    const options = opts || {};
+    const activeSettings = options.settings || settings;
+    const translate = options.t || t;
+    const loader = options.boostLoader || boostLoader;
+    if (!loader || activeSettings.showBoostBids === false || !loader.jobRef(jobId)) {
+      return "";
     }
+    const state = options.boostState !== undefined ? options.boostState : loader.get(jobId);
+    const fallback = !jobArg || !resultArg
+      ? cachedDetailScoreForKey(jobId) || liveCardStateForJobId(jobId)
+      : null;
+    const described = clientSignals.describeBoostBadge(
+      jobArg || (fallback && fallback.job) || null,
+      resultArg || (fallback && fallback.result) || null,
+      state,
+      activeSettings,
+      translate
+    );
+    const modifier = described.tone === "prime"
+      ? "uwe-badge--boost uwe-badge--boost-prime"
+      : "uwe-badge--boost";
+    const minBoostAttr = Number.isFinite(described.minRoiBoost)
+      ? ` data-uwe-min-boost="${described.minRoiBoost}"`
+      : "";
     return helpers
-      .badge(t("badge.boost"), value, "uwe-badge--boost", help)
-      .replace('class="uwe-badge', 'data-uwe-boost class="uwe-badge');
+      .badge(translate("badge.boost"), described.value, modifier, described.help)
+      .replace('class="uwe-badge', `data-uwe-boost${minBoostAttr} class="uwe-badge`);
   }
 
   // The reviewed job loads its boosted bids right away, ahead of the cards.
@@ -308,24 +363,51 @@
     };
   }
 
+  function isPanelCollapsed(panel) {
+    return Boolean(panel && panel.classList && panel.classList.contains("uwe-card-panel--collapsed"));
+  }
+
+  function hasOtherActiveBoostPanel(jobId, excludePanel) {
+    if (!hasDom || !jobId) return false;
+    for (const el of document.querySelectorAll(".uwe-card-panel[data-uwe-job-id]")) {
+      if (el !== excludePanel && el.isConnected && el.getAttribute("data-uwe-job-id") === jobId && !isPanelCollapsed(el)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function observeBoost(panel) {
-    if (!boostObserver || !boostBidsEnabled()) return;
-    if (!boostLoader.jobRef(panel.getAttribute("data-uwe-job-id"))) return;
+    if (!boostObserver || !boostBidsEnabled() || !panel) return;
+    if (isPanelCollapsed(panel)) return;
+    const jobId = panel.getAttribute && panel.getAttribute("data-uwe-job-id");
+    if (!boostLoader.jobRef(jobId)) return;
     boostObserver.observe(panel);
+  }
+
+  function unobserveBoost(panel, jobId) {
+    if (boostObserver && panel) {
+      boostObserver.unobserve(panel);
+    }
+    const targetId =
+      jobId || (panel && panel.getAttribute && panel.getAttribute("data-uwe-job-id")) || "";
+    if (targetId && !hasOtherActiveBoostPanel(targetId, panel)) {
+      visibleBoostJobs.delete(targetId);
+    }
   }
 
   function handleBoostVisibility(entries) {
     entries.forEach((entry) => {
-      const jobId = entry.target.getAttribute("data-uwe-job-id") || "";
-      if (!entry.target.isConnected) {
-        boostObserver.unobserve(entry.target);
-        visibleBoostJobs.delete(jobId);
+      const panel = entry.target;
+      const jobId = (panel && panel.getAttribute && panel.getAttribute("data-uwe-job-id")) || "";
+      if (!panel || !panel.isConnected || isPanelCollapsed(panel)) {
+        unobserveBoost(panel, jobId);
         return;
       }
       if (entry.isIntersecting) {
         visibleBoostJobs.add(jobId);
         boostLoader.request(jobId);
-      } else {
+      } else if (!hasOtherActiveBoostPanel(jobId, panel)) {
         visibleBoostJobs.delete(jobId);
       }
     });
@@ -333,10 +415,17 @@
 
   function updateBoostBadges(jobId) {
     if (!hasDom || !jobId) return;
-    const html = boostBadge(jobId);
+    const detailEntry = cachedDetailScoreForKey(jobId);
+    let fallbackHtml = null;
+    const getFallbackHtml = () => {
+      if (fallbackHtml === null) fallbackHtml = boostBadge(jobId);
+      return fallbackHtml;
+    };
     document.querySelectorAll(".uwe-card-panel[data-uwe-job-id]").forEach((panel) => {
       if (panel.getAttribute("data-uwe-job-id") !== jobId) return;
-      if (panel.classList && panel.classList.contains("uwe-card-panel--collapsed")) return;
+      if (isPanelCollapsed(panel)) return;
+      const entry = detailEntry || cardRenderState.get(panel);
+      const html = entry ? boostBadge(jobId, entry.job, entry.result) : getFallbackHtml();
       const current = panel.querySelector("[data-uwe-boost]");
       if (current) {
         if (html) {
@@ -357,6 +446,7 @@
     document.querySelectorAll(".uwe-sidebar[data-uwe-job-id]").forEach((sidebar) => {
       if (sidebar.getAttribute("data-uwe-job-id") !== jobId) return;
       shouldRefreshSidebar = true;
+      const html = getFallbackHtml();
       sidebar.querySelectorAll("[data-uwe-boost]").forEach((current) => {
         if (html) {
           current.outerHTML = html;
@@ -376,8 +466,32 @@
     }
   }
 
+  function isJobHref(href) {
+    const raw = String(href || "").trim();
+    if (!raw) return false;
+    try {
+      const base =
+        hasDom && window.location && /^https?:/i.test(window.location.href)
+          ? window.location.href
+          : "https://www.upwork.com/";
+      const parsed = new URL(raw, base);
+      return (
+        /^\/jobs\/[^/?#]+/.test(parsed.pathname) ||
+        /\/details\/~[A-Za-z0-9_]+/.test(parsed.pathname)
+      );
+    } catch (_) {
+      return /^(?:https?:\/\/[^/]+)?(?:\/jobs\/[^/?#]+|\/[^?#]*\/details\/~[A-Za-z0-9_]+)/.test(
+        raw
+      );
+    }
+  }
+
   function isAnchorTarget(card) {
-    return Boolean(card && card.matches && card.matches("a[href*='/jobs/']"));
+    if (!card || !card.matches) return false;
+    if (card.matches("a[href]") && card.getAttribute) {
+      return isJobHref(card.getAttribute("href"));
+    }
+    return Boolean(card.matches("a[href*='/jobs/'], a[href*='/details/~']"));
   }
 
   function collapseOverrideKey(job, result) {
@@ -590,10 +704,77 @@
     panel.innerHTML = eligible
       ? renderCollapsedCardPanelHtml(job, result, isCollapsed, options)
       : renderCardBadgesHtml(job, result, options);
-    if (card && typeof card === "object") {
-      cardRenderState.set(card, { card, panel, job, result, options });
-    }
+    const renderEntry = {
+      card,
+      panel,
+      job,
+      result,
+      options,
+      fromDom: Boolean(options.fromDom),
+      rawJobId: options.rawJobId || "",
+      rawText: options.rawText || ""
+    };
+    if (card && typeof card === "object") cardRenderState.set(card, renderEntry);
+    if (panel && typeof panel === "object") cardRenderState.set(panel, renderEntry);
     return { eligible, isCollapsed };
+  }
+
+  function collectRawText(node, parts) {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      if (node.nodeValue) parts.push(node.nodeValue);
+      return;
+    }
+    if (
+      node.classList &&
+      (node.classList.contains("uwe-card-panel") ||
+        node.classList.contains("uwe-sidebar"))
+    ) {
+      return;
+    }
+    if (node.childNodes && node.childNodes.length) {
+      for (const child of node.childNodes) collectRawText(child, parts);
+    } else if (node.textContent) {
+      parts.push(node.textContent);
+    }
+  }
+
+  function rawCardJobId(card) {
+    if (!card) return "";
+    const direct =
+      (card.getAttribute &&
+        (card.getAttribute("data-ev-job-uid") || card.getAttribute("data-job-id"))) ||
+      "";
+    if (direct) return normalizedJobKey(direct);
+    if (isAnchorTarget(card)) {
+      return normalizedJobKey(card.getAttribute && card.getAttribute("href"));
+    }
+    if (card.querySelectorAll) {
+      const uidNodes = card.querySelectorAll("[data-ev-job-uid], [data-job-id]");
+      for (const node of uidNodes) {
+        if (node.closest && node.closest(".uwe-card-panel, .uwe-sidebar")) continue;
+        const uid = node.getAttribute("data-ev-job-uid") || node.getAttribute("data-job-id");
+        if (uid) return normalizedJobKey(uid);
+      }
+      const links = card.querySelectorAll("a[href]");
+      for (const link of links) {
+        if (link.closest && link.closest(".uwe-card-panel, .uwe-sidebar")) continue;
+        const href = link.getAttribute && link.getAttribute("href");
+        if (!isJobHref(href)) continue;
+        const id = normalizedJobKey(href);
+        if (id) return id;
+      }
+    }
+    return "";
+  }
+
+  function cardSignature(card) {
+    const parts = [];
+    collectRawText(card, parts);
+    const joined = parts.join(" ");
+    const rawText = UWE.cleanText ? UWE.cleanText(joined) : joined.replace(/\s+/g, " ").trim();
+    const rawJobId = rawCardJobId(card);
+    return { rawJobId, rawText, sig: `${rawJobId}|${rawText}` };
   }
 
   function toggleCardCollapse(button, opts) {
@@ -601,27 +782,46 @@
     const panel = button.closest(".uwe-card-panel");
     const card = panel && panel.parentElement;
     if (!panel || !card) return false;
-    const state = cardRenderState.get(card);
+    let state = cardRenderState.get(card);
     if (!state) return false;
+    const wasCollapsed = Boolean(
+      card.classList && card.classList.contains("uwe-job-card--collapsed")
+    );
+    if (hasDom && state.fromDom && UWE.parseJobCard) {
+      const liveSig = cardSignature(card);
+      if (liveSig.rawJobId !== state.rawJobId || liveSig.rawText !== state.rawText) {
+        renderJobCard(card);
+        state = cardRenderState.get(card);
+        if (!state || !panel.classList.contains("uwe-card-panel--collapsible")) {
+          return false;
+        }
+        if (!wasCollapsed && card.classList.contains("uwe-job-card--collapsed")) {
+          return true;
+        }
+      }
+    }
     const currentlyCollapsed = Boolean(
       card.classList && card.classList.contains("uwe-job-card--collapsed")
     );
     const nextCollapsed = !currentlyCollapsed;
+    const activeOptions = opts || state.options;
+    const jobId = (state.result && state.result.jobId) || "";
     setManualCollapseOverride(card, state.job, state.result, nextCollapsed);
-    applyCardCollapseState(
-      card,
-      panel,
-      state.job,
-      state.result,
-      opts || state.options
-    );
-    if (UWE.cleanText) {
-      card.setAttribute("data-uwe-text", UWE.cleanText(card.textContent).slice(0, 1200));
-    }
-    if (!nextCollapsed) {
+    applyCardCollapseState(card, panel, state.job, state.result, activeOptions);
+    card.setAttribute("data-uwe-text", state.rawJobId || "1");
+    const activeLoader = (activeOptions && activeOptions.boostLoader) || boostLoader;
+    if (nextCollapsed) {
+      unobserveBoost(panel, jobId);
+    } else if (jobId) {
       observeBoost(panel);
-      if (boostLoader && visibleBoostJobs.has(state.result.jobId)) {
-        boostLoader.request(state.result.jobId);
+      const activeSettings = (activeOptions && activeOptions.settings) || settings;
+      if (
+        activeLoader &&
+        activeSettings.showBoostBids !== false &&
+        (!activeLoader.jobRef || activeLoader.jobRef(jobId))
+      ) {
+        visibleBoostJobs.add(jobId);
+        activeLoader.request(jobId);
       }
     }
     return nextCollapsed;
@@ -646,19 +846,25 @@
   }
 
   function renderJobCard(card) {
-    const previousText = card.getAttribute("data-uwe-text") || "";
-    const nextText = UWE.cleanText(card.textContent).slice(0, 1200);
+    const hasMarker = Boolean(card.getAttribute("data-uwe-text"));
+    const { rawJobId, rawText } = cardSignature(card);
     const existing = findExistingCardPanel(card);
     const collapseSig = `${Boolean(settings.experimentalAutoCollapse)}:${settings.autoCollapseThreshold || 58}`;
+    const existingJobId = (existing && existing.getAttribute("data-uwe-job-id")) || "";
+    const existingState = cardRenderState.get(card);
     const cachedExistingScore =
-      existing && cachedDetailScoreForKey(existing.getAttribute("data-uwe-job-id"));
+      existing && cachedDetailScoreForKey(existingJobId);
     const existingHasFreshDetailScore =
       cachedExistingScore &&
       existing.getAttribute("data-uwe-score-source") === "detail" &&
       existing.getAttribute("data-uwe-score-signature") === cachedExistingScore.signature;
     if (
-      previousText === nextText &&
+      hasMarker &&
       existing &&
+      existingState &&
+      existingState.rawText === rawText &&
+      existingState.rawJobId === rawJobId &&
+      (!rawJobId || normalizedJobKey(existingJobId) === rawJobId) &&
       existing.getAttribute("data-uwe-collapse-sig") === collapseSig &&
       (!cachedExistingScore || existingHasFreshDetailScore)
     ) {
@@ -666,11 +872,20 @@
       return;
     }
 
+    const previousJobId = existingJobId;
     const job = UWE.parseJobCard(card);
     cacheListJob(job);
     const cachedScore = cachedDetailScoreForJob(job);
-    const result = cachedScore ? cachedScore.result : score(job);
+    const effectiveJob = cachedScore
+      ? UWE.mergeJobSignals
+        ? { ...UWE.mergeJobSignals(cachedScore.job, job), context: job.context }
+        : cachedScore.job
+      : job;
+    const result = cachedScore ? cachedScore.result : score(effectiveJob);
     const panel = existing || document.createElement("div");
+    if (existing && previousJobId && previousJobId !== (result.jobId || "")) {
+      unobserveBoost(existing, previousJobId);
+    }
     panel.className = `uwe-card-panel uwe-card-panel--${result.recommendedAction}`;
     applyTheme(panel);
     panel.setAttribute("data-uwe-job-id", result.jobId || "");
@@ -681,12 +896,18 @@
     );
     panel.setAttribute("data-uwe-collapse-sig", collapseSig);
 
-    const { isCollapsed } = applyCardCollapseState(card, panel, job, result);
+    const { isCollapsed } = applyCardCollapseState(card, panel, effectiveJob, result, {
+      fromDom: true,
+      rawJobId,
+      rawText
+    });
 
     if (!existing) {
       insertCardPanel(card, panel);
     }
-    if (!isCollapsed) {
+    if (isCollapsed) {
+      unobserveBoost(panel, result.jobId);
+    } else {
       observeBoost(panel);
       if (boostLoader && visibleBoostJobs.has(result.jobId)) {
         // A re-render does not fire the visibility observer again, so refresh
@@ -694,7 +915,7 @@
         boostLoader.request(result.jobId);
       }
     }
-    card.setAttribute("data-uwe-text", UWE.cleanText(card.textContent).slice(0, 1200));
+    card.setAttribute("data-uwe-text", rawJobId || "1");
   }
 
   function renderListBadges() {
@@ -727,6 +948,11 @@
     cancelListRender();
     clearCaches();
     if (hasDom) {
+      if (boostObserver) {
+        document.querySelectorAll(".uwe-card-panel").forEach((panel) => {
+          boostObserver.unobserve(panel);
+        });
+      }
       document.querySelectorAll(".uwe-job-card--collapsed").forEach((element) => {
         element.classList.remove("uwe-job-card--collapsed");
       });
@@ -778,12 +1004,12 @@
   }
 
   function isExtensionElement(node) {
-    if (!node || typeof Node === "undefined" || node.nodeType !== Node.ELEMENT_NODE) {
-      return false;
-    }
+    if (!node || typeof Node === "undefined") return false;
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
     return Boolean(
-      node.closest &&
-        node.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")
+      element.closest &&
+        element.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")
     );
   }
 
@@ -889,7 +1115,10 @@
     });
     observer.observe(document.documentElement, {
       childList: true,
-      subtree: true
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["href", "data-ev-job-uid", "data-job-id"]
     });
 
     window.addEventListener("popstate", scheduleRender);
@@ -929,6 +1158,8 @@
       cacheListJob,
       cachedListJobForJob,
       clearCaches,
+      boostBadge,
+      cardSignature,
       renderCardBadgesHtml,
       activeDetailRoot,
       shouldAutoCollapseCard,

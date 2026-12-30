@@ -152,11 +152,13 @@
     return { get, request, handleMessage, jobRef };
   }
 
-  function formatBids(bids, limit = 4) {
+  function formatBids(bids, limit = 4, separator = " · ") {
     return (Array.isArray(bids) ? bids : [])
       .slice(0, limit)
-      .map((bid) => String(Math.round(Number(bid.amount))))
-      .join(" · ");
+      .map((bid) =>
+        String(Math.round(Number(bid && typeof bid === "object" ? bid.amount : bid)))
+      )
+      .join(separator);
   }
 
   const api = { createBoostLoader, formatBids, jobRef };

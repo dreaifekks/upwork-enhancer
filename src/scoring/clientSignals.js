@@ -598,9 +598,11 @@
         : 66;
     const rw = computeReviewWindow(job);
     const { loaded, topBids } = extractTopBids(boostState);
-    const fourthSlotBid = loaded ? (topBids.length >= 4 ? topBids[3] : 0) : null;
+    const slotsFilled = loaded && topBids.length >= 4;
+    const fourthSlotBid = loaded ? (slotsFilled ? topBids[3] : 0) : null;
+    const minSlotBid = loaded ? (slotsFilled ? fourthSlotBid + 1 : 1) : null;
     const cutoffLimit = Number(result.overallScore) >= 82 ? 25 : 20;
-    const cutoffReasonable = loaded ? fourthSlotBid <= cutoffLimit : null;
+    const cutoffReasonable = loaded ? minSlotBid <= cutoffLimit : null;
 
     let tactic = "organic_only";
     let reasonKey = "boostTactic.reason.organicOnly";
@@ -622,9 +624,12 @@
         result.riskLevel === "low" &&
         Number(result.clientQualityScore) >= 60 &&
         Number(result.overallScore) >= watchThreshold;
+      const isListWithoutView = job.source === "list" && rw.lastViewedHours === null;
       const activeWindow =
         (rw.lastViewedHours !== null && rw.lastViewedHours <= 24) ||
-        (rw.lastViewedHours === null &&
+        (isListWithoutView && (rw.postedAgeHours === null || rw.postedAgeHours < 168)) ||
+        (!isListWithoutView &&
+          rw.lastViewedHours === null &&
           rw.postedAgeHours !== null &&
           rw.postedAgeHours <= 6);
       const unlockedPool =
@@ -632,25 +637,48 @@
         (rw.interviewing === null || rw.interviewing <= 2);
       const cutoffOk = loaded
         ? cutoffReasonable === true
-        : rw.lastViewedHours !== null && rw.lastViewedHours <= 24;
+        : isListWithoutView || (rw.lastViewedHours !== null && rw.lastViewedHours <= 24);
 
       if (scoreEligible && activeWindow && unlockedPool && cutoffOk) {
         tactic = "prime_boost";
         if (loaded) {
-          reasonKey = "boostTactic.reason.primeBoostWithBid";
-          reasonParams = { bid: fourthSlotBid };
+          if (slotsFilled) {
+            reasonKey = "boostTactic.reason.primeBoostWithBid";
+            reasonParams = { bid: fourthSlotBid };
+          } else {
+            reasonKey = "boostTactic.reason.primeBoostOpenSlot";
+            reasonParams = { filled: topBids.length };
+          }
         } else {
           reasonKey = "boostTactic.reason.primeBoost";
         }
-      } else if (loaded && cutoffReasonable === false) {
+      } else if (
+        result.recommendedAction !== "pass" &&
+        loaded &&
+        cutoffReasonable === false
+      ) {
         reasonKey = "boostTactic.reason.organicHighBid";
         reasonParams = { bid: fourthSlotBid };
       }
     }
 
+    const minRoiBoost = loaded ? (tactic === "prime_boost" ? minSlotBid : 0) : null;
+    const roiTier = !loaded
+      ? "pending"
+      : tactic === "prime_boost"
+        ? slotsFilled
+          ? "beat_fourth"
+          : "open_top4"
+        : reasonKey === "boostTactic.reason.organicHighBid"
+          ? "steep_organic"
+          : "organic";
+
     return {
       tactic,
       fourthSlotBid,
+      minRoiBoost,
+      roiTier,
+      cutoffLimit,
       topBids,
       cutoffReasonable,
       lastViewedHours: rw.lastViewedHours,
@@ -662,6 +690,212 @@
       reasonKey,
       reasonParams
     };
+  }
+
+  function resolveTranslator(settingsInput, translate) {
+    if (typeof translate === "function") return translate;
+    const lang = settingsInput && settingsInput.language;
+    return (key, params) => (namespace.t ? namespace.t(lang, key, params) : key);
+  }
+
+  function describeBoostBadge(jobInput, scoreResult, boostState, settingsInput, translate) {
+    const settings = settingsInput || namespace.DEFAULT_SETTINGS || {};
+    const t = resolveTranslator(settings, translate);
+    if (!boostState || boostState.status === "loading") {
+      return {
+        value: "…",
+        help: t("boost.loading"),
+        tone: "",
+        minRoiBoost: null,
+        roiTier: "loading"
+      };
+    }
+    if (boostState.status === "error") {
+      return {
+        value: "—",
+        help: t("boost.error", { error: boostState.error || "" }),
+        tone: "",
+        minRoiBoost: null,
+        roiTier: "error"
+      };
+    }
+    if (boostState.status !== "done" && boostState.status !== "ok") {
+      return {
+        value: "…",
+        help: t("boost.loading"),
+        tone: "",
+        minRoiBoost: null,
+        roiTier: "loading"
+      };
+    }
+    const evalTactic = evaluateBoostTactic(jobInput, scoreResult, boostState, settings);
+    const topBids = evalTactic.topBids;
+    const minRoiBoost = evalTactic.minRoiBoost;
+    const roiTier = evalTactic.roiTier;
+    let value = t("boost.roi.organic");
+    if (roiTier === "open_top4") {
+      value = topBids.length
+        ? t("boost.roi.openPartial", { bids: topBids.join("/") })
+        : t("boost.roi.openEmpty");
+    } else if (roiTier === "beat_fourth") {
+      value = t("boost.roi.beatFourth", { minBid: minRoiBoost });
+    } else if (roiTier === "steep_organic") {
+      value = t("boost.roi.steepOrganic", { fourthBid: evalTactic.fourthSlotBid });
+    }
+    const bidsText = topBids.length
+      ? t("boost.roi.bidsBreakdown", { bids: topBids.join(" / ") })
+      : t("boost.none");
+    const reasonText = evalTactic.reasonKey
+      ? t(evalTactic.reasonKey, evalTactic.reasonParams)
+      : "";
+    return {
+      value,
+      help: [bidsText, reasonText].filter(Boolean).join(" · "),
+      tone: minRoiBoost > 0 ? "prime" : "",
+      minRoiBoost,
+      roiTier
+    };
+  }
+
+  function formatCompactUsd(value) {
+    const num = toNumber(value);
+    if (num === null || num <= 0) return "";
+    if (num >= 1000000) {
+      const m =
+        num >= 10000000
+          ? Math.round(num / 1000000)
+          : Math.round((num / 1000000) * 10) / 10;
+      return `$${m}M`;
+    }
+    if (num >= 1000) {
+      const k =
+        num >= 10000
+          ? Math.round(num / 1000)
+          : Math.round((num / 1000) * 10) / 10;
+      if (k >= 1000) return "$1M";
+      return `$${k}k`;
+    }
+    return `$${Math.round(num)}`;
+  }
+
+  function formatCompactProposals(job) {
+    const rawLabel = String((job && job.proposalCountLabel) || "").trim();
+    if (rawLabel) {
+      const lessMatch = rawLabel.match(/less\s+than\s+(\d+)/i);
+      if (lessMatch) return `<${lessMatch[1]}`;
+      const rangeMatch = rawLabel.match(/(\d+)\s*(?:to|-|–)\s*(\d+)/i);
+      if (rangeMatch) return `${rangeMatch[1]}-${rangeMatch[2]}`;
+      const plusMatch = rawLabel.match(/(\d+)\s*(?:\+|or\s+more)/i);
+      if (plusMatch) return `${plusMatch[1]}+`;
+      return rawLabel;
+    }
+    const count = toNumber(job && job.proposalCount);
+    return count !== null && count >= 0 ? String(Math.round(count)) : "";
+  }
+
+  function buildListHardNumbers(jobInput, scoreResult, settingsInput, translate) {
+    const job = jobInput || {};
+    if (job.context && job.context !== "job") return [];
+    const result = scoreResult || {};
+    const intel = (result && result.clientIntel) || {};
+    const settings = settingsInput || namespace.DEFAULT_SETTINGS || {};
+    const t = resolveTranslator(settings, translate);
+    const desc = String(job.description || "");
+    const chips = [];
+
+    const clientParts = [];
+    const spend = toNumber(job.clientSpend);
+    if (spend !== null && spend > 0) {
+      const baseSpend = formatCompactUsd(spend);
+      const hasPlus =
+        spend >= 1000 && /\$\s*[\d,.]+[kKmM]\+\s*(?:total\s+)?spent/i.test(desc);
+      if (baseSpend) clientParts.push(hasPlus ? `${baseSpend}+` : baseSpend);
+    }
+    const hireRate = toNumber(job.clientHireRate);
+    if (hireRate !== null && hireRate >= 0) {
+      clientParts.push(t("listNums.hireRate", { rate: Math.round(hireRate) }));
+    }
+    const paidHourly = [
+      toNumber(intel.medianPaidHourly),
+      toNumber(intel.avgPaidHourly),
+      toNumber(job.clientAverageHourlyRate)
+    ].find((n) => n !== null && n > 0);
+    const medianBilled = toNumber(intel.medianBilledAmount);
+    if (paidHourly) {
+      const rate = paidHourly >= 1 ? Math.round(paidHourly) : formatMoney(paidHourly);
+      clientParts.push(t("listNums.paidHourly", { rate }));
+    } else if (medianBilled !== null && medianBilled > 0) {
+      const billedText = formatCompactUsd(medianBilled);
+      if (billedText) clientParts.push(t("listNums.paidFixed", { amount: billedText }));
+    } else if (spend !== null && spend > 0) {
+      const hiresMatch = desc.match(/(?<!%\s*)\b(\d+)\s+hires?\b(?!\s*rate)/i);
+      const hires = hiresMatch ? Number(hiresMatch[1]) : 0;
+      if (hires >= 1 && spend / hires >= 50) {
+        const avgText = formatCompactUsd(spend / hires);
+        if (avgText) clientParts.push(t("listNums.avgOrder", { amount: avgText }));
+      }
+    }
+    if (clientParts.length) {
+      let clientTone = "";
+      if (
+        intel.budgetAnchor === "bait_budget" ||
+        intel.budgetAnchor === "low_history" ||
+        (hireRate !== null && hireRate < 35)
+      ) {
+        clientTone = "weak";
+      } else if (intel.budgetAnchor === "hidden_gem") {
+        clientTone = "good";
+      }
+      chips.push({
+        kind: "client",
+        text: clientParts.join(" · "),
+        tone: clientTone,
+        help: t("listNums.clientHelp")
+      });
+    }
+
+    const marketParts = [];
+    const proposals = formatCompactProposals(job);
+    if (proposals) {
+      marketParts.push(t("listNums.proposals", { count: proposals }));
+    }
+    const rawHMin = toNumber(job.hourlyMin);
+    const rawHMax = toNumber(job.hourlyMax);
+    const hMin = rawHMin !== null && rawHMin > 0 ? rawHMin : null;
+    const hMax = rawHMax !== null && rawHMax > 0 ? rawHMax : null;
+    const fixedBudget = toNumber(job.fixedBudget);
+    let budgetText = "";
+    if (hMin !== null && hMax !== null) {
+      budgetText =
+        hMin !== hMax
+          ? `$${formatMoney(hMin)}-$${formatMoney(hMax)}/h`
+          : `$${formatMoney(hMax)}/h`;
+    } else if (hMax !== null || hMin !== null) {
+      budgetText = `$${formatMoney(hMax !== null ? hMax : hMin)}/h`;
+    } else if (fixedBudget !== null && fixedBudget > 0) {
+      budgetText = formatCompactUsd(fixedBudget);
+    }
+    if (budgetText) {
+      if (intel.budgetAnchor === "bait_budget") {
+        budgetText = t("listNums.baitBudget", { budget: budgetText });
+      }
+      marketParts.push(budgetText);
+    }
+    if (marketParts.length) {
+      const marketTone =
+        intel.budgetAnchor === "bait_budget" ||
+        job.proposalCountBucket === "extreme"
+          ? "weak"
+          : "";
+      chips.push({
+        kind: "market",
+        text: marketParts.join(" · "),
+        tone: marketTone,
+        help: t("listNums.marketHelp")
+      });
+    }
+
+    return chips;
   }
 
   function summarizeClientIntelForAi(clientIntel, boostTactic) {
@@ -734,6 +968,9 @@
         tactic: boostTactic.tactic,
         ...(boostTactic.fourthSlotBid !== null && boostTactic.fourthSlotBid !== undefined
           ? { fourthSlotBid: boostTactic.fourthSlotBid }
+          : {}),
+        ...(Number.isFinite(boostTactic.minRoiBoost)
+          ? { minRoiBoost: boostTactic.minRoiBoost }
           : {}),
         ...(Array.isArray(boostTactic.topBids) && boostTactic.topBids.length
           ? { topBids: boostTactic.topBids.slice(0, 4) }
@@ -812,6 +1049,9 @@
       const [tacKey, tacTone] = tacticMap[boostTactic.tactic] || tacticMap.organic_only;
       const rw = (clientIntel && clientIntel.reviewWindow) || {};
       const meta = [];
+      if (Number.isFinite(boostTactic.minRoiBoost) && boostTactic.minRoiBoost > 0) {
+        meta.push(t("intel.tactic.minBid", { bid: boostTactic.minRoiBoost }));
+      }
       if (boostTactic.fourthSlotBid !== null && boostTactic.fourthSlotBid !== undefined) {
         meta.push(t("intel.tactic.fourthBid", { bid: boostTactic.fourthSlotBid }));
       }
@@ -867,6 +1107,9 @@
   const api = {
     evaluateClientSignals,
     evaluateBoostTactic,
+    describeBoostBadge,
+    formatCompactUsd,
+    buildListHardNumbers,
     summarizeClientIntelForAi,
     buildClientIntelItems,
     classifyHistoryRole,

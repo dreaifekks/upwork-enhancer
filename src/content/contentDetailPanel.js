@@ -907,6 +907,7 @@
           ? {
               tactic: boostTactic.tactic,
               fourthSlotBid: boostTactic.fourthSlotBid,
+              minRoiBoost: boostTactic.minRoiBoost,
               reasonKey: boostTactic.reasonKey
             }
           : null,

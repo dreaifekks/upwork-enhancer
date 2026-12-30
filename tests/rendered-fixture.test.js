@@ -584,6 +584,450 @@ test("auto-collapses low-score feed cards in Chrome without collapsing high-scor
   }
 });
 
+test("renders minRoiBoost and list hard numbers in Chrome and saves Boost quota on collapsed cards until expand", (t) => {
+  if (process.env.UWE_RUN_BROWSER_SMOKE !== "1") {
+    t.skip("set UWE_RUN_BROWSER_SMOKE=1 to run the local Chrome fixture render");
+    return;
+  }
+
+  const chrome = findChrome();
+  if (!chrome) {
+    t.skip("Chrome executable not found for rendered fixture smoke test");
+    return;
+  }
+
+  function runScenario(bidsByCipher) {
+    const profileDir = mkdtempSync(join(tmpdir(), "uwe-chrome-profile-"));
+    try {
+      const baseHtml = readFileSync("tests/fixtures/mock-upwork.html", "utf8");
+      const smokeHtml = baseHtml
+        .replace(/href="\.\.\/\.\.\/src\//g, `href="file://${resolve("src")}/`)
+        .replace(/src="\.\.\/\.\.\/src\//g, `src="file://${resolve("src")}/`)
+        .replace(
+          `<script src="file://${resolve("src")}/shared/defaultSettings.js"></script>`,
+          `<script>
+            (function patchFileOriginPostMessage() {
+              const origPost = window.postMessage.bind(window);
+              window.postMessage = (message, targetOrigin, transfer) =>
+                origPost(message, targetOrigin === "null" ? "*" : targetOrigin, transfer);
+              const bidsMap = ${JSON.stringify(bidsByCipher)};
+              window.__uweBoostRequests = [];
+              window.addEventListener("message", (event) => {
+                const data = event && event.data;
+                if (!data || data.source !== "uwe-boost-request") return;
+                window.__uweBoostRequests.push(data.cipher);
+                const bids = bidsMap[data.cipher] || [];
+                window.setTimeout(() => {
+                  window.postMessage(
+                    { source: "uwe-boost-response", id: data.id, ok: true, bids },
+                    "*"
+                  );
+                }, 20);
+              });
+            })();
+          </script>
+          <script src="file://${resolve("src")}/shared/defaultSettings.js"></script>
+          <script>
+            window.UpworkEnhancer.DEFAULT_SETTINGS.experimentalAutoCollapse = true;
+            window.UpworkEnhancer.DEFAULT_SETTINGS.autoCollapseThreshold = 58;
+          </script>`
+        )
+        .replace(
+          "</body>",
+          `<script>
+            window.setTimeout(() => {
+              const highCard = document.querySelector('[data-ev-job-uid="~021111111"]');
+              const lowCard = document.querySelector('[data-ev-job-uid="~022222222"]');
+              const highPanel = highCard && highCard.querySelector('.uwe-card-panel');
+              const lowPanel = lowCard && lowCard.querySelector('.uwe-card-panel');
+              const beforeLowReqs = window.__uweBoostRequests.filter((id) => id === "~022222222").length;
+              const beforeHighReqs = window.__uweBoostRequests.filter((id) => id === "~021111111").length;
+              const beforeLowHasBoost = Boolean(lowPanel && lowPanel.querySelector('[data-uwe-boost]'));
+              const beforeLowHasNums = Boolean(lowPanel && lowPanel.querySelector('[data-uwe-client-nums]'));
+              const highNums = Array.from(highPanel.querySelectorAll('[data-uwe-num-chip]')).map((el) =>
+                el.querySelector('span').textContent.trim()
+              );
+              const highBoostEl = highPanel.querySelector('[data-uwe-boost]');
+              const highBoostVal = highBoostEl ? highBoostEl.querySelector('strong').textContent.trim() : "";
+              const highBoostMin = highBoostEl ? highBoostEl.getAttribute('data-uwe-min-boost') : "";
+              const highBoostPrime = Boolean(highBoostEl && highBoostEl.classList.contains('uwe-badge--boost-prime'));
+
+              const toggle = lowCard.querySelector('[data-uwe-card-toggle]');
+              if (toggle) toggle.click();
+
+              window.setTimeout(() => {
+                const afterLowReqs = window.__uweBoostRequests.filter((id) => id === "~022222222").length;
+                const lowNums = Array.from(lowPanel.querySelectorAll('[data-uwe-num-chip]')).map((el) =>
+                  el.querySelector('span').textContent.trim()
+                );
+                const lowBoostEl = lowPanel.querySelector('[data-uwe-boost]');
+                const lowBoostVal = lowBoostEl ? lowBoostEl.querySelector('strong').textContent.trim() : "";
+                const lowBoostMin = lowBoostEl ? lowBoostEl.getAttribute('data-uwe-min-boost') : "";
+                const lowBoostPrime = Boolean(lowBoostEl && lowBoostEl.classList.contains('uwe-badge--boost-prime'));
+                document.documentElement.setAttribute(
+                  "data-probe-boost-smoke",
+                  JSON.stringify({
+                    beforeHighReqs,
+                    beforeLowReqs,
+                    beforeLowHasBoost,
+                    beforeLowHasNums,
+                    highNums,
+                    highBoostVal,
+                    highBoostMin,
+                    highBoostPrime,
+                    afterLowReqs,
+                    lowNums,
+                    lowBoostVal,
+                    lowBoostMin,
+                    lowBoostPrime
+                  })
+                );
+              }, 300);
+            }, 900);
+          </script></body>`
+        );
+      const tempHtmlPath = join(profileDir, "boost-quota-smoke.html");
+      writeFileSync(tempHtmlPath, smokeHtml, "utf8");
+
+      const result = spawnSync(
+        chrome,
+        [
+          "--headless=new",
+          "--disable-gpu",
+          "--no-first-run",
+          "--no-default-browser-check",
+          "--allow-file-access-from-files",
+          `--user-data-dir=${profileDir}`,
+          "--virtual-time-budget=2500",
+          "--dump-dom",
+          `file://${tempHtmlPath}`
+        ],
+        {
+          encoding: "utf8",
+          timeout: 15000
+        }
+      );
+
+      assert.equal(
+        result.status,
+        0,
+        result.stderr || result.stdout || "Chrome boost quota smoke failed"
+      );
+      const match = result.stdout.match(/data-probe-boost-smoke="([^"]+)"/);
+      assert.ok(match, "probe attribute should be populated");
+      const rawJson = match[1]
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&");
+      return JSON.parse(rawJson);
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }
+
+  // Scenario 1: 4 bids on high-score card -> beat #4 (>=13c Slot #4); collapsed low-score card saves quota until Expand -> 0c Organic
+  const beatFourth = runScenario({
+    "~021111111": [{ amount: 24 }, { amount: 20 }, { amount: 16 }, { amount: 12 }],
+    "~022222222": [{ amount: 24 }, { amount: 20 }, { amount: 16 }, { amount: 12 }]
+  });
+  assert.equal(beatFourth.beforeHighReqs, 1);
+  assert.equal(beatFourth.beforeLowReqs, 0);
+  assert.equal(beatFourth.beforeLowHasBoost, false);
+  assert.equal(beatFourth.beforeLowHasNums, false);
+  assert.deepEqual(beatFourth.highNums, [
+    "$25k · 82% hire · Paid $35/h",
+    "Proposals <5 · $45-$75/h"
+  ]);
+  assert.equal(beatFourth.highBoostVal, "⚡ ≥13c Slot #4");
+  assert.equal(beatFourth.highBoostMin, "13");
+  assert.equal(beatFourth.highBoostPrime, true);
+  assert.equal(beatFourth.afterLowReqs, 1);
+  assert.deepEqual(beatFourth.lowNums, ["$100", "Proposals 50+ · $50"]);
+  assert.equal(beatFourth.lowBoostVal, "0c Organic");
+  assert.equal(beatFourth.lowBoostMin, "0");
+  assert.equal(beatFourth.lowBoostPrime, false);
+
+  // Scenario 2: empty bids on high-score card -> open Top-4 (1c Top-4)
+  const openTop4 = runScenario({
+    "~021111111": [],
+    "~022222222": []
+  });
+  assert.equal(openTop4.highBoostVal, "⚡ 1c Top-4");
+  assert.equal(openTop4.highBoostMin, "1");
+  assert.equal(openTop4.highBoostPrime, true);
+  assert.equal(openTop4.beforeLowReqs, 0);
+  assert.equal(openTop4.afterLowReqs, 1);
+  assert.equal(openTop4.lowBoostVal, "0c Organic");
+});
+
+test("pure-list Chrome regression: survives 70-card feed without cache eviction, tail-number edits, and SPA collapsed-card reuse", (t) => {
+  if (process.env.UWE_RUN_BROWSER_SMOKE !== "1") {
+    t.skip("set UWE_RUN_BROWSER_SMOKE=1 to run the local Chrome fixture render");
+    return;
+  }
+
+  const chrome = findChrome();
+  if (!chrome) {
+    t.skip("Chrome executable not found for rendered fixture smoke test");
+    return;
+  }
+
+  const profileDir = mkdtempSync(join(tmpdir(), "uwe-chrome-profile-"));
+  try {
+    const srcBase = `file://${resolve("src")}`;
+    const longFiller = "Detailed TypeScript Chrome extension automation architecture notes. ".repeat(24);
+    const extraCards = Array.from({ length: 70 }, (_, idx) => {
+      const uid = `~0230000${String(idx + 10).padStart(3, "0")}`;
+      return `<article class="mock-card" data-test="job-tile" data-ev-job-uid="${uid}">
+        <a href="/jobs/${uid}">Filler job ${idx}</a>
+        <h2>Filler job ${idx}</h2>
+        <p>Standard web project. Payment verified. $40-$60/hr. Proposals: 10 to 15. Posted 1 day ago.</p>
+        <p>4.8 stars, $10K spent, 70% hire rate</p>
+      </article>`;
+    }).join("\n");
+
+    const pureListHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Search Jobs - Upwork</title>
+    <link rel="stylesheet" href="${srcBase}/content/upworkContentScript.css" />
+  </head>
+  <body>
+    <section class="mock-list">
+      <article class="mock-card" data-test="job-tile" data-ev-job-uid="~02100000001">
+        <a href="/jobs/~02100000001">Chrome extension to qualify Upwork leads</a>
+        <h2>Chrome extension to qualify Upwork leads</h2>
+        <p>${longFiller}</p>
+        <p class="tail-meta">
+          Need a TypeScript browser extension with automation and API integration.
+          Payment verified. $45-$75/hr. Proposals: Less than 5. Posted 2 hours ago.
+        </p>
+        <span class="air3-token">Chrome Extension</span>
+        <span class="air3-token">TypeScript</span>
+        <span class="air3-token">Automation</span>
+        <p class="tail-client">4.95 stars, $25K spent, 82% hire rate</p>
+      </article>
+
+      <article class="mock-card" data-test="job-tile" data-ev-job-uid="~02200000001">
+        <a class="card-link" href="/jobs/~02200000001">Full stack AI app, small budget</a>
+        <h2>Full stack AI app, small budget</h2>
+        <p>${longFiller}</p>
+        <p>Must build everything ASAP, unpaid test required. Fixed-price $50. Proposals: 50+.</p>
+        <p class="spa-client">Payment unverified. 3.8 stars, $100 spent</p>
+      </article>
+
+      <article class="mock-card" data-test="job-tile">
+        <a class="details-only-link" href="/best-matches/details/~02400000001">Best-matches feed card without uid attr</a>
+        <h2>Best-matches feed card without uid attr</h2>
+        <p>Must build everything ASAP, unpaid test required. Fixed-price $50. Proposals: 50+.</p>
+        <p>Payment unverified. 3.8 stars, $150 spent</p>
+      </article>
+      ${extraCards}
+    </section>
+
+    <script>
+      (function setupPureListBridge() {
+        const origPost = window.postMessage.bind(window);
+        window.postMessage = (message, targetOrigin, transfer) =>
+          origPost(message, targetOrigin === "null" ? "*" : targetOrigin, transfer);
+        window.__uweRequests = [];
+        window.__uwePending = [];
+        window.addEventListener("message", (event) => {
+          const data = event && event.data;
+          if (!data || data.source !== "uwe-boost-request") return;
+          window.__uweRequests.push(data.cipher);
+          window.__uwePending.push(data);
+        });
+        window.__flushBoost = (bidsByCipher) => {
+          const queue = window.__uwePending.splice(0);
+          queue.forEach((req) => {
+            window.postMessage(
+              {
+                source: "uwe-boost-response",
+                id: req.id,
+                ok: true,
+                bids: bidsByCipher[req.cipher] || []
+              },
+              "*"
+            );
+          });
+        };
+      })();
+    </script>
+    <script src="${srcBase}/shared/defaultSettings.js"></script>
+    <script>
+      window.UpworkEnhancer.DEFAULT_SETTINGS.experimentalAutoCollapse = true;
+      window.UpworkEnhancer.DEFAULT_SETTINGS.autoCollapseThreshold = 58;
+    </script>
+    <script src="${srcBase}/shared/i18n.js"></script>
+    <script src="${srcBase}/scoring/clientSignals.js"></script>
+    <script src="${srcBase}/scoring/scoreJob.js"></script>
+    <script src="${srcBase}/content/profileParser.js"></script>
+    <script src="${srcBase}/content/clientHistoryParser.js"></script>
+    <script src="${srcBase}/content/upworkParser.js"></script>
+    <script src="${srcBase}/content/boostBids.js"></script>
+    <script src="${srcBase}/content/contentHelpers.js"></script>
+    <script src="${srcBase}/content/contentDetailPanel.js"></script>
+    <script src="${srcBase}/content/upworkContentScript.js"></script>
+    <script src="${srcBase}/content/feedFilterMemory.js"></script>
+    <script>
+      window.setTimeout(() => {
+        const cards = document.querySelectorAll('[data-test="job-tile"]');
+        const firstCard = cards[0];
+        const spaCard = cards[1];
+        const detailsCard = cards[2];
+        const hasSidebar = Boolean(document.querySelector(".uwe-sidebar"));
+
+        // Flush async Boost response AFTER all 72 cards have rendered (old 60-entry LRU would have evicted card #1).
+        window.__flushBoost({
+          "~02100000001": [{ amount: 24 }, { amount: 20 }, { amount: 16 }, { amount: 12 }]
+        });
+
+        window.setTimeout(() => {
+          const firstBoostEl = firstCard.querySelector("[data-uwe-boost]");
+          const firstBoostVal = firstBoostEl ? firstBoostEl.querySelector("strong").textContent.trim() : "";
+          const firstBoostMin = firstBoostEl ? firstBoostEl.getAttribute("data-uwe-min-boost") : "";
+          const firstNumsBefore = Array.from(firstCard.querySelectorAll("[data-uwe-num-chip]")).map((el) =>
+            el.querySelector("span").textContent.trim()
+          );
+
+          // Mutate tail numbers beyond 1,200 chars via in-place characterData (Vue/Nuxt style)
+          // and reuse collapsed card #2 for a new job id + spend.
+          firstCard.querySelector(".tail-meta").firstChild.nodeValue =
+            "Need a TypeScript browser extension with automation and API integration. Payment verified. $45-$75/hr. Proposals: 5 to 10. Posted 2 hours ago.";
+          firstCard.querySelector(".tail-client").firstChild.nodeValue = "4.95 stars, $80K spent, 90% hire rate";
+
+          spaCard.setAttribute("data-ev-job-uid", "~02200000002");
+          spaCard.querySelector(".card-link").setAttribute("href", "/jobs/~02200000002");
+          spaCard.querySelector(".spa-client").firstChild.nodeValue = "Payment unverified. 3.8 stars, $400 spent";
+          detailsCard.querySelector(".details-only-link").setAttribute("href", "/best-matches/details/~02400000002");
+
+          window.setTimeout(() => {
+            const firstNumsAfter = Array.from(firstCard.querySelectorAll("[data-uwe-num-chip]")).map((el) =>
+              el.querySelector("span").textContent.trim()
+            );
+            const spaPanelJobId = spaCard.querySelector(".uwe-card-panel").getAttribute("data-uwe-job-id");
+            const detailsPanelJobId = detailsCard.querySelector(".uwe-card-panel").getAttribute("data-uwe-job-id");
+            const oldReqsBeforeExpand = window.__uweRequests.filter((id) => id === "~02200000001").length;
+            const newReqsBeforeExpand = window.__uweRequests.filter((id) => id === "~02200000002").length;
+
+            const toggle = spaCard.querySelector("[data-uwe-card-toggle]");
+            if (toggle) toggle.click();
+            const detailsToggle = detailsCard.querySelector("[data-uwe-card-toggle]");
+            if (detailsToggle) detailsToggle.click();
+
+            window.setTimeout(() => {
+              window.__flushBoost({
+                "~02200000002": [{ amount: 18 }, { amount: 14 }],
+                "~02400000002": [{ amount: 10 }]
+              });
+
+              window.setTimeout(() => {
+                const oldReqsAfterExpand = window.__uweRequests.filter((id) => id === "~02200000001").length;
+                const newReqsAfterExpand = window.__uweRequests.filter((id) => id === "~02200000002").length;
+                const detailsOldReqs = window.__uweRequests.filter((id) => id === "~02400000001").length;
+                const detailsNewReqs = window.__uweRequests.filter((id) => id === "~02400000002").length;
+                const spaNumsAfterExpand = Array.from(spaCard.querySelectorAll("[data-uwe-num-chip]")).map((el) =>
+                  el.querySelector("span").textContent.trim()
+                );
+                const spaBoostAfterExpand = spaCard.querySelector("[data-uwe-boost] strong")?.textContent.trim() || "";
+
+                document.documentElement.setAttribute(
+                  "data-probe-pure-list",
+                  JSON.stringify({
+                    cardCount: cards.length,
+                    hasSidebar,
+                    firstBoostVal,
+                    firstBoostMin,
+                    firstNumsBefore,
+                    firstNumsAfter,
+                    spaPanelJobId,
+                    detailsPanelJobId,
+                    detailsOldReqs,
+                    detailsNewReqs,
+                    oldReqsBeforeExpand,
+                    newReqsBeforeExpand,
+                    oldReqsAfterExpand,
+                    newReqsAfterExpand,
+                    spaNumsAfterExpand,
+                    spaBoostAfterExpand
+                  })
+                );
+              }, 60);
+            }, 60);
+          }, 800);
+        }, 60);
+      }, 850);
+    </script>
+  </body>
+</html>`;
+
+    const tempHtmlPath = join(profileDir, "pure-list-regression.html");
+    writeFileSync(tempHtmlPath, pureListHtml, "utf8");
+
+    const result = spawnSync(
+      chrome,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--allow-file-access-from-files",
+        `--user-data-dir=${profileDir}`,
+        "--virtual-time-budget=3000",
+        "--dump-dom",
+        `file://${tempHtmlPath}`
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15000
+      }
+    );
+
+    assert.equal(
+      result.status,
+      0,
+      result.stderr || result.stdout || "Chrome pure-list regression failed"
+    );
+    const match = result.stdout.match(/data-probe-pure-list="([^"]+)"/);
+    assert.ok(match, "pure-list probe attribute should be populated");
+    const probe = JSON.parse(
+      match[1]
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&")
+    );
+
+    assert.equal(probe.cardCount, 73);
+    assert.equal(probe.hasSidebar, false);
+    assert.equal(probe.firstBoostVal, "⚡ ≥13c Slot #4");
+    assert.equal(probe.firstBoostMin, "13");
+    assert.deepEqual(probe.firstNumsBefore, [
+      "$25k · 82% hire",
+      "Proposals <5 · $45-$75/h"
+    ]);
+    assert.deepEqual(probe.firstNumsAfter, [
+      "$80k · 90% hire",
+      "Proposals 5-10 · $45-$75/h"
+    ]);
+    assert.equal(probe.spaPanelJobId, "~02200000002");
+    assert.equal(probe.detailsPanelJobId, "~02400000002");
+    assert.equal(probe.detailsOldReqs, 0);
+    assert.equal(probe.detailsNewReqs, 1);
+    assert.equal(probe.oldReqsBeforeExpand, 0);
+    assert.equal(probe.newReqsBeforeExpand, 0);
+    assert.equal(probe.oldReqsAfterExpand, 0);
+    assert.equal(probe.newReqsAfterExpand, 1);
+    assert.deepEqual(probe.spaNumsAfterExpand, ["$400", "Proposals 50+ · $50"]);
+    assert.equal(probe.spaBoostAfterExpand, "0c Organic");
+  } finally {
+    rmSync(profileDir, { recursive: true, force: true });
+  }
+});
+
 function findChrome() {
   for (const candidate of CHROME_CANDIDATES) {
     const probe = spawnSync(candidate, ["--version"], {

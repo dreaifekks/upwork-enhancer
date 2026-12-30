@@ -293,6 +293,50 @@
   white-space: nowrap;
 }
 
+.uwe-badge--boost-prime {
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--uwe-accent-soft);
+  color: var(--uwe-accent-ink);
+}
+
+.uwe-badge--boost-prime > strong {
+  color: var(--uwe-accent-ink);
+  font-weight: 600;
+}
+
+.uwe-client-nums {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+}
+
+.uwe-num-chip {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--uwe-line);
+  border-radius: 6px;
+  background: var(--uwe-fill);
+  color: var(--uwe-ink-2);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.uwe-num-chip.uwe-tone--good {
+  border-color: var(--uwe-accent-strong);
+  background: var(--uwe-accent-soft);
+  color: var(--uwe-accent-ink);
+}
+
+.uwe-num-chip.uwe-tone--weak {
+  color: var(--uwe-tone-ink);
+}
+
 /* ---------- Job card strip ---------- */
 
 /*

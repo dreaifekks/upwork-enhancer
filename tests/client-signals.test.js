@@ -1421,4 +1421,73 @@ test("recomputes fresh Boost tactic after boostBidsForAi resolves before sending
   // Freshly fetched 4th bid (41 Connects) flips tactic from prime_boost -> organic_only
   assert.equal(streamReq.job.clientIntel.boostTactic.tactic, "organic_only");
   assert.equal(streamReq.job.clientIntel.boostTactic.fourthSlotBid, 41);
+  assert.equal(streamReq.job.clientIntel.boostTactic.minRoiBoost, 0);
+});
+
+test("computes minRoiBoost tiers, 25c/20c cutoffs, list-vs-detail fusion, and EN/ZH capsules", () => {
+  const sEn = defaultSettings.DEFAULT_SETTINGS;
+  const sZh = { ...sEn, language: "zh" };
+  const tEn = makeTranslator("en");
+  const tZh = makeTranslator("zh");
+  const listJob = { source: "list", postedAgeHours: 30, lastViewedHours: null };
+  const hi = { overallScore: 85, clientQualityScore: 80, riskLevel: "low", recommendedAction: "apply" };
+  const mid = { overallScore: 76, clientQualityScore: 75, riskLevel: "low", recommendedAction: "watch" };
+  const pass = { overallScore: 40, clientQualityScore: 40, riskLevel: "high", recommendedAction: "pass" };
+  const done = (arr) => ({ status: "done", bids: arr.map((amount) => ({ amount })) });
+
+  const cases = [
+    [listJob, hi, null, null, "loading", "", "…", "…"],
+    [listJob, hi, { status: "error", error: "net" }, null, "error", "", "—", "—"],
+    [listJob, hi, done([]), 1, "open_top4", "prime", "⚡ 1c Top-4", "⚡ 1c 占前4"],
+    [listJob, hi, done([8, 4]), 1, "open_top4", "prime", "⚡ 1c Top-4 · now 8/4", "⚡ 1c 占前4 · 现 8/4"],
+    [listJob, hi, done([35, 30, 28, 24]), 25, "beat_fourth", "prime", "⚡ ≥25c Slot #4", "⚡ ≥25c 卡#4"],
+    [listJob, hi, done([35, 30, 28, 25]), 0, "steep_organic", "", "0c Organic (#4:25c)", "0c 自然投 (#4:25c)"],
+    [listJob, mid, done([30, 25, 22, 19]), 20, "beat_fourth", "prime", "⚡ ≥20c Slot #4", "⚡ ≥20c 卡#4"],
+    [listJob, mid, done([30, 25, 22, 20]), 0, "steep_organic", "", "0c Organic (#4:20c)", "0c 自然投 (#4:20c)"],
+    [listJob, { overallScore: 62, clientQualityScore: 55, riskLevel: "medium", recommendedAction: "maybe" }, done([30, 25, 22, 21]), 0, "steep_organic", "", "0c Organic (#4:21c)", "0c 自然投 (#4:21c)"],
+    [listJob, pass, done([30, 25, 22, 20]), 0, "organic", "", "0c Organic", "0c 自然投"],
+    [{ source: "list", postedAgeHours: 200 }, hi, done([]), 0, "organic", "", "0c Organic", "0c 自然投"],
+    [{ source: "detail", lastViewedHours: 4, interviewCount: 3 }, hi, done([12, 10, 8, 6]), 0, "organic", "", "0c Organic", "0c 自然投"],
+    [{ source: "detail", lastViewedHours: 20, shortlistedCount: 5 }, hi, done([]), 0, "organic", "", "0c Organic", "0c 自然投"]
+  ];
+  for (const [job, res, st, minBoost, tier, tone, enVal, zhVal] of cases) {
+    const en = clientSignals.describeBoostBadge(job, res, st, sEn, tEn);
+    const zh = clientSignals.describeBoostBadge(job, res, st, sZh, tZh);
+    assert.equal(en.minRoiBoost, minBoost);
+    assert.equal(en.roiTier, tier);
+    assert.equal(en.tone, tone);
+    assert.equal(en.value, enVal);
+    assert.equal(zh.value, zhVal);
+  }
+  const tip = clientSignals.describeBoostBadge(listJob, hi, done([24, 20, 16, 12]), sEn, tEn);
+  assert.match(tip.help, /24 \/ 20 \/ 16 \/ 12 Connects/);
+  const tac = clientSignals.evaluateBoostTactic(listJob, hi, done([24, 20, 16, 12]), sEn);
+  assert.equal(clientSignals.summarizeClientIntelForAi({}, tac).boostTactic.minRoiBoost, 13);
+  assert.match(clientSignals.buildClientIntelItems({}, tac, tEn).find((i) => i.label === "Boost & review").detail, /Min: ≥13c/);
+});
+
+test("builds EN/ZH list hard-number micro-capsules without placeholders or non-job leakage", () => {
+  const tEn = makeTranslator("en");
+  const tZh = makeTranslator("zh");
+  assert.deepEqual([850, 1500, 12000, 120000, 1200000, 0].map(clientSignals.formatCompactUsd), ["$850", "$1.5k", "$12k", "$120k", "$1.2M", ""]);
+
+  const rich = { context: "job", clientSpend: 120000, clientHireRate: 68, description: "$120K+ spent", proposalCountLabel: "5 to 10", hourlyMin: 50, hourlyMax: 80 };
+  const richRes = { clientIntel: { medianPaidHourly: 65, budgetAnchor: "hidden_gem" } };
+  assert.deepEqual(clientSignals.buildListHardNumbers(rich, richRes, {}, tEn).map((c) => [c.kind, c.text, c.tone]), [["client", "$120k+ · 68% hire · Paid $65/h", "good"], ["market", "Proposals 5-10 · $50-$80/h", ""]]);
+  assert.deepEqual(clientSignals.buildListHardNumbers(rich, richRes, {}, tZh).map((c) => c.text), ["$120k+ · 雇 68% · 实付 $65/h", "提案 5-10 · $50-$80/h"]);
+
+  const fixedJob = { clientSpend: 30000, description: "75% hire rate, 10 hires", proposalCountLabel: "Less than 5", fixedBudget: 500 };
+  assert.equal(clientSignals.buildListHardNumbers(fixedJob, { clientIntel: { medianBilledAmount: 1500 } }, {}, tEn)[0].text, "$30k · Paid $1.5k");
+  assert.equal(clientSignals.buildListHardNumbers(fixedJob, {}, {}, tEn)[0].text, "$30k · Avg $3k");
+  assert.equal(clientSignals.buildListHardNumbers(fixedJob, {}, {}, tZh)[0].text, "$30k · 均单 $3k");
+  assert.equal(clientSignals.buildListHardNumbers({ clientSpend: 30000, description: "75% hire rate" }, {}, {}, tEn)[0].text, "$30k");
+
+  const bait = { hourlyMin: 20, hourlyMax: 60, proposalCountLabel: "50+", proposalCountBucket: "extreme", clientHireRate: 25 };
+  const baitRes = { clientIntel: { budgetAnchor: "bait_budget" } };
+  assert.deepEqual(clientSignals.buildListHardNumbers(bait, baitRes, {}, tEn).map((c) => [c.text, c.tone]), [["25% hire", "weak"], ["Proposals 50+ · Bait $20-$60/h", "weak"]]);
+  assert.equal(clientSignals.buildListHardNumbers(bait, baitRes, {}, tZh)[1].text, "提案 50+ · 虚标 $20-$60/h");
+
+  assert.deepEqual(clientSignals.buildListHardNumbers({}, {}, {}, tEn), []);
+  assert.deepEqual(clientSignals.buildListHardNumbers({ ...rich, context: "history" }, richRes, {}, tEn), []);
+  assert.deepEqual(clientSignals.buildListHardNumbers({ ...rich, context: "clientJob" }, richRes, {}, tEn), []);
 });
