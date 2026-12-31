@@ -1,10 +1,14 @@
 import { access, readdir, readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 
 const root = process.cwd();
+const requireCjs = createRequire(import.meta.url);
 const manifestPath = resolve(root, "manifest.json");
+const packagePath = resolve(root, "package.json");
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
 const jsFiles = new Set();
 
 const requiredTopLevel = [
@@ -21,6 +25,17 @@ for (const key of requiredTopLevel) {
 }
 
 assert(manifest.manifest_version === 3, "manifest_version must be 3");
+assert(
+  manifest.version === packageJson.version,
+  `Version mismatch: manifest.json has ${manifest.version}, package.json has ${packageJson.version}`
+);
+const { CONTENT_SCRIPT_VERSION } = requireCjs(
+  resolve(root, "src/content/upworkContentScript.js")
+);
+assert(
+  CONTENT_SCRIPT_VERSION === manifest.version,
+  `Version mismatch: CONTENT_SCRIPT_VERSION has ${CONTENT_SCRIPT_VERSION}, manifest.json has ${manifest.version}`
+);
 assert(
   manifest.description.length <= 132,
   "manifest description must be 132 characters or fewer"

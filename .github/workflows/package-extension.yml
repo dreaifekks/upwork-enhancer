@@ -4,13 +4,19 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   package:
+    name: Package Chrome & Safari zips
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Check out repository
@@ -20,6 +26,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Verify release tag matches manifest version
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(node -p "require('./manifest.json').version")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME must match manifest.json version v$version"
+            exit 1
+          fi
 
       - name: Run governance checks, validation, and tests
         run: make check
@@ -43,9 +58,86 @@ jobs:
           path: dist/safari/*.zip
           if-no-files-found: error
 
-      - name: Attach packaged zips to GitHub release
-        uses: softprops/action-gh-release@v2
+  publish-release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download packaged extension artifacts
+        uses: actions/download-artifact@v4
         with:
-          files: |
-            dist/chrome/*.zip
-            dist/safari/*.zip
+          path: packages
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" packages/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" packages/*.zip --verify-tag --generate-notes --latest
+          fi
+
+  publish-chrome-web-store:
+    name: Publish Chrome Web Store
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: chrome-web-store-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      HAS_CWS_CONFIG: ${{ secrets.CWS_PUBLISHER_ID != '' && secrets.CWS_SERVICE_ACCOUNT != '' && secrets.CWS_WIF_PROVIDER != '' }}
+
+    steps:
+      - name: Warn about missing Chrome Web Store secrets
+        if: env.HAS_CWS_CONFIG != 'true'
+        run: echo "::warning::Chrome Web Store secrets are not configured; skipping store submission."
+
+      - name: Check out repository
+        if: env.HAS_CWS_CONFIG == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        if: env.HAS_CWS_CONFIG == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download packaged Chrome zip
+        if: env.HAS_CWS_CONFIG == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: chrome-extension
+          path: dist/chrome
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        id: gcp-auth
+        if: env.HAS_CWS_CONFIG == 'true'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.CWS_WIF_PROVIDER }}
+          service_account: ${{ secrets.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 1800s
+
+      - name: Upload and submit to Chrome Web Store
+        if: env.HAS_CWS_CONFIG == 'true'
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: hbllclpgdhoenkgpmmlmmemcbljjoodc
+          CWS_PUBLISH_TYPE: DEFAULT_PUBLISH
+        run: node scripts/publish-chrome-store.mjs "dist/chrome/upwork-enhancer-v${RELEASE_TAG#v}.zip"
