@@ -703,7 +703,7 @@
     const t = resolveTranslator(settings, translate);
     if (!boostState || boostState.status === "loading") {
       return {
-        value: "…",
+        value: t("boost.roi.loading"),
         help: t("boost.loading"),
         tone: "",
         minRoiBoost: null,
@@ -712,7 +712,7 @@
     }
     if (boostState.status === "error") {
       return {
-        value: "—",
+        value: t("boost.roi.error"),
         help: t("boost.error", { error: boostState.error || "" }),
         tone: "",
         minRoiBoost: null,
@@ -721,7 +721,7 @@
     }
     if (boostState.status !== "done" && boostState.status !== "ok") {
       return {
-        value: "…",
+        value: t("boost.roi.loading"),
         help: t("boost.loading"),
         tone: "",
         minRoiBoost: null,
@@ -781,7 +781,7 @@
   function formatCompactProposals(job) {
     const rawLabel = String((job && job.proposalCountLabel) || "").trim();
     if (rawLabel) {
-      const lessMatch = rawLabel.match(/less\s+than\s+(\d+)/i);
+      const lessMatch = rawLabel.match(/(?:less|fewer)\s+than\s+(\d+)/i);
       if (lessMatch) return `<${lessMatch[1]}`;
       const rangeMatch = rawLabel.match(/(\d+)\s*(?:to|-|–)\s*(\d+)/i);
       if (rangeMatch) return `${rangeMatch[1]}-${rangeMatch[2]}`;
@@ -809,7 +809,11 @@
       const baseSpend = formatCompactUsd(spend);
       const hasPlus =
         spend >= 1000 && /\$\s*[\d,.]+[kKmM]\+\s*(?:total\s+)?spent/i.test(desc);
-      if (baseSpend) clientParts.push(hasPlus ? `${baseSpend}+` : baseSpend);
+      if (baseSpend) {
+        clientParts.push(
+          t("listNums.spent", { amount: hasPlus ? `${baseSpend}+` : baseSpend })
+        );
+      }
     }
     const hireRate = toNumber(job.clientHireRate);
     if (hireRate !== null && hireRate >= 0) {
@@ -855,10 +859,6 @@
     }
 
     const marketParts = [];
-    const proposals = formatCompactProposals(job);
-    if (proposals) {
-      marketParts.push(t("listNums.proposals", { count: proposals }));
-    }
     const rawHMin = toNumber(job.hourlyMin);
     const rawHMax = toNumber(job.hourlyMax);
     const hMin = rawHMin !== null && rawHMin > 0 ? rawHMin : null;
@@ -880,6 +880,10 @@
         budgetText = t("listNums.baitBudget", { budget: budgetText });
       }
       marketParts.push(budgetText);
+    }
+    const proposals = formatCompactProposals(job);
+    if (proposals) {
+      marketParts.push(t("listNums.proposals", { count: proposals }));
     }
     if (marketParts.length) {
       const marketTone =
@@ -1049,21 +1053,37 @@
       const [tacKey, tacTone] = tacticMap[boostTactic.tactic] || tacticMap.organic_only;
       const rw = (clientIntel && clientIntel.reviewWindow) || {};
       const meta = [];
-      if (Number.isFinite(boostTactic.minRoiBoost) && boostTactic.minRoiBoost > 0) {
+      const hasMinBid =
+        Number.isFinite(boostTactic.minRoiBoost) && boostTactic.minRoiBoost > 0;
+      if (hasMinBid) {
         meta.push(t("intel.tactic.minBid", { bid: boostTactic.minRoiBoost }));
-      }
-      if (boostTactic.fourthSlotBid !== null && boostTactic.fourthSlotBid !== undefined) {
+      } else if (
+        boostTactic.fourthSlotBid !== null &&
+        boostTactic.fourthSlotBid !== undefined
+      ) {
         meta.push(t("intel.tactic.fourthBid", { bid: boostTactic.fourthSlotBid }));
       }
       if (rw.lastViewedByClient) meta.push(t("intel.tactic.viewed", { time: rw.lastViewedByClient }));
       if (rw.invitesSent) meta.push(t("intel.tactic.invites", { count: rw.invitesSent }));
       if (rw.interviewing) meta.push(t("intel.tactic.interviews", { count: rw.interviewing }));
       if (rw.shortlistedCount) meta.push(t("intel.tactic.shortlisted", { count: rw.shortlistedCount }));
+      const topBids = Array.isArray(boostTactic.topBids) ? boostTactic.topBids : [];
+      const bidsHelp =
+        boostTactic.fourthSlotBid !== null && boostTactic.fourthSlotBid !== undefined
+          ? topBids.length
+            ? t("boost.roi.bidsBreakdown", { bids: topBids.join(" / ") })
+            : t("boost.none")
+          : "";
+      const reasonHelp = boostTactic.reasonKey
+        ? t(boostTactic.reasonKey, boostTactic.reasonParams)
+        : "";
       items.push({
+        kind: "boost",
         label: t("intel.boostTacticLabel"),
         value: t(tacKey),
         detail: meta.join(" · "),
-        tone: tacTone
+        tone: tacTone,
+        help: [bidsHelp, reasonHelp].filter(Boolean).join(" · ")
       });
     }
 

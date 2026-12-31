@@ -295,6 +295,31 @@
     return level === "medium" ? "fair" : "weak";
   }
 
+  // Highlight numeric tokens (amounts, percentages, Connect bids, counts, ranges)
+  // while skipping ordinal/slot labels like Top-4, 4th, Slot #4, 第4位, or 占前4.
+  const NUM_TOKEN_RE =
+    /(?<![\p{L}\d#-])(?:[<>≥≤~+$]+\s*)?\d[\d.,]*(?:[kKmM]\+?|\+|%|c|\/hr?)?(?:[-–/][<>≥≤~+$]*\d[\d.,]*(?:[kKmM]\+?|\+|%|c|\/hr?)?)*(?![\p{L}\d])/gu;
+
+  function markNumbers(value) {
+    const raw = String(value == null ? "" : value);
+    if (!raw) return "";
+    if (!/\d/.test(raw)) return escapeHtml(raw);
+    return raw
+      .split(" · ")
+      .map((seg) => {
+        let out = "";
+        let last = 0;
+        for (const match of seg.matchAll(NUM_TOKEN_RE)) {
+          out += `${escapeHtml(seg.slice(last, match.index))}<b class="uwe-num">${escapeHtml(
+            match[0]
+          )}</b>`;
+          last = match.index + match[0].length;
+        }
+        return `<span class="uwe-seg">${out}${escapeHtml(seg.slice(last))}</span>`;
+      })
+      .join('<span class="uwe-sep" aria-hidden="true"> · </span>');
+  }
+
   function scoreTip(text, lead) {
     const leadHtml = lead ? `<strong>${escapeHtml(lead)}</strong>` : "";
     return `<span class="uwe-score-tip" role="tooltip">${leadHtml}${escapeHtml(text)}</span>`;
@@ -308,9 +333,12 @@
     const helpAttrs = helpText ? ' tabindex="0" role="button"' : "";
     const helpTip = helpText ? scoreTip(helpText) : "";
     const flag = flagTone ? '<i class="uwe-flag" aria-hidden="true"></i>' : "";
-    return `<span class="${className}${helpClass}"${helpAttrs}>${flag}<span>${escapeHtml(label)}</span><strong>${escapeHtml(
-      value
-    )}</strong>${helpTip}</span>`;
+    const labelHtml = label ? `<span>${escapeHtml(label)}</span>` : "";
+    const valueHtml =
+      modifier && modifier.includes("uwe-badge--boost")
+        ? markNumbers(value)
+        : escapeHtml(value);
+    return `<span class="${className}${helpClass}"${helpAttrs}>${flag}${labelHtml}<strong>${valueHtml}</strong>${helpTip}</span>`;
   }
 
   // A flag marks what needs a second look: weak sub-scores and any elevated
@@ -679,13 +707,22 @@
       : [];
     if (!items.length) return "";
     const rows = items.map((item) => {
-      const toneClass = item.tone ? ` uwe-tone--${item.tone}` : "";
+      const classes = [
+        "uwe-client-intel__item",
+        item.tone && `uwe-tone--${item.tone}`,
+        item.help && "uwe-score-help"
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const helpAttrs = item.help ? ' tabindex="0" role="button"' : "";
+      const kindAttr = item.kind ? ` data-uwe-intel="${escapeHtml(item.kind)}"` : "";
       const detailHtml = item.detail
-        ? `<span class="uwe-client-intel__meta">${escapeHtml(item.detail)}</span>`
+        ? `<span class="uwe-client-intel__meta">${markNumbers(item.detail)}</span>`
         : "";
-      return `<div class="uwe-client-intel__item${toneClass}"><span class="uwe-client-intel__label">${escapeHtml(
+      const tipHtml = item.help ? scoreTip(item.help) : "";
+      return `<div class="${classes}"${kindAttr}${helpAttrs}><span class="uwe-client-intel__label">${escapeHtml(
         item.label
-      )}</span><strong class="uwe-client-intel__value">${escapeHtml(item.value)}</strong>${detailHtml}</div>`;
+      )}</span><strong class="uwe-client-intel__value">${escapeHtml(item.value)}</strong>${detailHtml}${tipHtml}</div>`;
     });
     return `<section class="uwe-client-intel" aria-label="${escapeHtml(
       translate("intel.heading")
@@ -708,9 +745,12 @@
     const apiConfigured = Boolean(activeSettings.api && activeSettings.api.configured);
     const helpFn = options.scoreHelp || ((metric, res) => scoreHelp(metric, res, activeSettings, translate));
     const boostHtml = typeof options.boostBadge === "function" ? options.boostBadge(result.jobId) : "";
-    const boostLine = boostHtml ? `<div class="uwe-sidebar__boost">${boostHtml}</div>` : "";
     const boostTactic = options.boostTactic || null;
     const clientIntelHtml = clientIntelSection(result, boostTactic, translate);
+    const boostLine =
+      boostHtml && !(boostTactic && boostTactic.tactic)
+        ? `<div class="uwe-sidebar__boost">${boostHtml}</div>`
+        : "";
     const action = result.recommendedAction;
     const actionLabel = translate(`action.${action}`);
     const reason = verdictReason(result, localize);
@@ -1093,6 +1133,7 @@
     icon,
     toneForScore,
     toneForRisk,
+    markNumbers,
     scoreTip,
     badge,
     metricBadge,

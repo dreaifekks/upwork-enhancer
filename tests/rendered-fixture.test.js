@@ -76,6 +76,10 @@ test("renders score context labels for job cards and client history", (t) => {
       result.stdout,
       /class="uwe-card-panel uwe-card-panel--apply[^"]*"[^>]*><span class="uwe-badge uwe-badge--verdict uwe-score-help"[^>]*><strong>95<\/strong><span>Apply<\/span>/
     );
+    assert.doesNotMatch(
+      result.stdout,
+      /data-test="JobTileHeader"[^>]*>\s*<div class="uwe-card-panel/
+    );
     assert.match(result.stdout, /class="uwe-card-panel uwe-card-panel--pass[^"]*"/);
     assert.match(
       result.stdout,
@@ -85,16 +89,7 @@ test("renders score context labels for job cards and client history", (t) => {
       result.stdout,
       /uwe-tone--\w+ uwe-score-help"[^>]*><i class="uwe-flag"[^>]*><\/i><span>Risk<\/span><strong>Low</
     );
-    assert.match(
-      result.stdout,
-      /History: 3D Artist Needed for Furniture 3D Modeling/
-    );
-    assert.match(
-      result.stdout,
-      /History: Telegram Bot for AI Assistant/
-    );
-    assert.doesNotMatch(result.stdout, /History: Yuriy L\./);
-    assert.doesNotMatch(result.stdout, /History: Aleksei N\./);
+    assert.doesNotMatch(result.stdout, /History:/);
     assert.doesNotMatch(
       result.stdout,
       /class="uwe-job-title">3D Artist Needed/
@@ -535,6 +530,13 @@ test("auto-collapses low-score feed cards in Chrome without collapsing high-scor
             const lowCard = document.querySelector('[data-ev-job-uid="~022222222"]');
             const historyItem = document.querySelector('.history-item');
             const wasCollapsed = lowCard.classList.contains('uwe-job-card--collapsed');
+            const titleHit = lowCard.querySelector('.uwe-collapse-title');
+            if (titleHit) titleHit.click();
+            const expandedViaBar = !lowCard.classList.contains('uwe-job-card--collapsed');
+            const toggleAfterExpand = lowCard.querySelector('[data-uwe-card-toggle]');
+            const toggleExpandedAttr = toggleAfterExpand ? toggleAfterExpand.getAttribute('aria-expanded') : '';
+            if (toggleAfterExpand) toggleAfterExpand.click();
+            const recollapsedViaToggle = lowCard.classList.contains('uwe-job-card--collapsed');
             const toggle = lowCard.querySelector('[data-uwe-card-toggle]');
             if (toggle) toggle.click();
             const expandedAfterClick = !lowCard.classList.contains('uwe-job-card--collapsed');
@@ -542,6 +544,9 @@ test("auto-collapses low-score feed cards in Chrome without collapsing high-scor
               'data-probe-collapse',
               [
                 wasCollapsed,
+                expandedViaBar,
+                toggleExpandedAttr === 'true',
+                recollapsedViaToggle,
                 expandedAfterClick,
                 !highCard.classList.contains('uwe-job-card--collapsed'),
                 !historyItem.classList.contains('uwe-job-card--collapsed')
@@ -577,7 +582,7 @@ test("auto-collapses low-score feed cards in Chrome without collapsing high-scor
       0,
       result.stderr || result.stdout || "Chrome auto-collapse render failed"
     );
-    assert.match(result.stdout, /data-probe-collapse="true,true,true,true"/);
+    assert.match(result.stdout, /data-probe-collapse="true,true,true,true,true,true,true"/);
     assert.match(result.stdout, /data-uwe-card-toggle="" aria-expanded="true">Collapse</);
   } finally {
     rmSync(profileDir, { recursive: true, force: true });
@@ -736,29 +741,29 @@ test("renders minRoiBoost and list hard numbers in Chrome and saves Boost quota 
   assert.equal(beatFourth.beforeLowHasBoost, false);
   assert.equal(beatFourth.beforeLowHasNums, false);
   assert.deepEqual(beatFourth.highNums, [
-    "$25k · 82% hire · Paid $35/h",
-    "Proposals <5 · $45-$75/h"
+    "Spent $25k · 82% hire · Paid $35/h",
+    "$45-$75/h · <5 proposals"
   ]);
-  assert.equal(beatFourth.highBoostVal, "⚡ ≥13c Slot #4");
+  assert.equal(beatFourth.highBoostVal, "Boost ≥13 Connects");
   assert.equal(beatFourth.highBoostMin, "13");
   assert.equal(beatFourth.highBoostPrime, true);
   assert.equal(beatFourth.afterLowReqs, 1);
-  assert.deepEqual(beatFourth.lowNums, ["$100", "Proposals 50+ · $50"]);
-  assert.equal(beatFourth.lowBoostVal, "0c Organic");
+  assert.deepEqual(beatFourth.lowNums, ["Spent $100", "$50 · 50+ proposals"]);
+  assert.equal(beatFourth.lowBoostVal, "No Boost");
   assert.equal(beatFourth.lowBoostMin, "0");
   assert.equal(beatFourth.lowBoostPrime, false);
 
-  // Scenario 2: empty bids on high-score card -> open Top-4 (1c Top-4)
+  // Scenario 2: empty bids on high-score card -> open Top-4 (Boost +1 Connect)
   const openTop4 = runScenario({
     "~021111111": [],
     "~022222222": []
   });
-  assert.equal(openTop4.highBoostVal, "⚡ 1c Top-4");
+  assert.equal(openTop4.highBoostVal, "Boost +1 Connect");
   assert.equal(openTop4.highBoostMin, "1");
   assert.equal(openTop4.highBoostPrime, true);
   assert.equal(openTop4.beforeLowReqs, 0);
   assert.equal(openTop4.afterLowReqs, 1);
-  assert.equal(openTop4.lowBoostVal, "0c Organic");
+  assert.equal(openTop4.lowBoostVal, "No Boost");
 });
 
 test("pure-list Chrome regression: survives 70-card feed without cache eviction, tail-number edits, and SPA collapsed-card reuse", (t) => {
@@ -1003,15 +1008,15 @@ test("pure-list Chrome regression: survives 70-card feed without cache eviction,
 
     assert.equal(probe.cardCount, 73);
     assert.equal(probe.hasSidebar, false);
-    assert.equal(probe.firstBoostVal, "⚡ ≥13c Slot #4");
+    assert.equal(probe.firstBoostVal, "Boost ≥13 Connects");
     assert.equal(probe.firstBoostMin, "13");
     assert.deepEqual(probe.firstNumsBefore, [
-      "$25k · 82% hire",
-      "Proposals <5 · $45-$75/h"
+      "Spent $25k · 82% hire",
+      "$45-$75/h · <5 proposals"
     ]);
     assert.deepEqual(probe.firstNumsAfter, [
-      "$80k · 90% hire",
-      "Proposals 5-10 · $45-$75/h"
+      "Spent $80k · 90% hire",
+      "$45-$75/h · 5-10 proposals"
     ]);
     assert.equal(probe.spaPanelJobId, "~02200000002");
     assert.equal(probe.detailsPanelJobId, "~02400000002");
@@ -1021,8 +1026,8 @@ test("pure-list Chrome regression: survives 70-card feed without cache eviction,
     assert.equal(probe.newReqsBeforeExpand, 0);
     assert.equal(probe.oldReqsAfterExpand, 0);
     assert.equal(probe.newReqsAfterExpand, 1);
-    assert.deepEqual(probe.spaNumsAfterExpand, ["$400", "Proposals 50+ · $50"]);
-    assert.equal(probe.spaBoostAfterExpand, "0c Organic");
+    assert.deepEqual(probe.spaNumsAfterExpand, ["Spent $400", "$50 · 50+ proposals"]);
+    assert.equal(probe.spaBoostAfterExpand, "No Boost");
   } finally {
     rmSync(profileDir, { recursive: true, force: true });
   }

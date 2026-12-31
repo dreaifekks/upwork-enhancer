@@ -1,7 +1,5 @@
 (function attachUpworkParser(root) {
   const namespace = root.UpworkEnhancer || {};
-  const CARD_OVERRIDES = new WeakMap();
-  const CLIENT_HISTORY_LIMIT = 10;
 
   function cleanText(value) {
     return String(value || "")
@@ -61,10 +59,13 @@
     if (!url) return false;
     try {
       const parsed = new URL(url);
-      return /^\/jobs\/[^/?#]+/.test(parsed.pathname) || /\/details\/~[A-Za-z0-9_]+/.test(parsed.pathname);
+      return (
+        /^\/jobs\/[^/?#]*~[A-Za-z0-9_]+/.test(parsed.pathname) ||
+        /\/details\/~[A-Za-z0-9_]+/.test(parsed.pathname)
+      );
     } catch (_) {
       return (
-        /^https?:\/\/[^/]+\/jobs\/[^/?#]+/.test(url) ||
+        /^https?:\/\/[^/]+\/jobs\/[^/?#]*~[A-Za-z0-9_]+/.test(url) ||
         /^https?:\/\/[^/]+\/.+\/details\/~[A-Za-z0-9_]+/.test(url)
       );
     }
@@ -240,7 +241,7 @@
   function parseProposalSignal(text) {
     const source = String(text || "");
     const proposalMatch = source.match(
-      /(?:proposals?|proposal count)\s*:?\s*(less than\s+\d+|\d+\s*(?:to|-|–)\s*\d+|\d+\+?)/i
+      /(?:proposals?|proposal count)\s*:?\s*((?:less|fewer) than\s+\d+|\d+\s*(?:to|-|–)\s*\d+|\d+\+?)/i
     );
     if (!proposalMatch) return {
       count: null,
@@ -250,7 +251,7 @@
     };
     const rawValue = cleanText(proposalMatch[1]);
     const value = rawValue.toLowerCase();
-    const lessThan = value.match(/less than\s+(\d+)/);
+    const lessThan = value.match(/(?:less|fewer) than\s+(\d+)/);
     if (lessThan) {
       const max = Math.max(0, Number(lessThan[1]) - 1);
       return {
@@ -580,109 +581,23 @@
     return jobLinksOf(node).length;
   }
 
-  function contextForLink(link) {
-    if (!link || link.closest(".uwe-card-panel, .uwe-sidebar")) return "";
-
-    const previousHeadingContext = contextFromPreviousHeading(link);
-    if (previousHeadingContext) return previousHeadingContext;
-
-    let current = link.parentElement;
-    for (let depth = 0; current && current !== link.ownerDocument.body && depth < 8; depth += 1) {
-      const siblingContext = contextFromPreviousSiblings(current);
-      if (siblingContext) return siblingContext;
-
-      if (countJobLinks(current) > 2 || textOf(current).length > 3000) break;
-
-      const directContext = classifyJobCardContextText(textOf(current).slice(0, 2400));
-      if (directContext) return directContext;
-
-      const headingContext = contextFromLocalHeadings(current);
-      if (headingContext) return headingContext;
-
-      current = current.parentElement;
-    }
-    return "";
-  }
-
-  function nearestHistoryBlock(link) {
-    const selectors = [
-      "article",
-      "li",
-      "[data-test*='history']",
-      "[data-test*='feedback']",
-      "[data-test*='job']",
-      ".air3-card-section",
-      ".up-card-section"
-    ];
-    for (const selector of selectors) {
-      const match = link.closest(selector);
-      if (match && countJobLinks(match) <= 1) return match;
-    }
-    return link.parentElement || link;
-  }
-
-  function collectFollowingText(startElement) {
-    const parts = [];
-    let current = startElement && startElement.nextElementSibling;
-    for (let index = 0; current && index < 8; index += 1) {
-      if (
-        isJobLinkElement(current) ||
-        countJobLinks(current) > 0
-      ) {
-        break;
-      }
-      const value = textOf(current);
-      if (value) {
-        if (/view more|other open jobs|footer navigation/i.test(value)) break;
-        parts.push(value);
-      }
-      current = current.nextElementSibling;
-    }
-    return parts;
-  }
-
-  function historyEntryText(link) {
-    const parts = [textOf(link)];
-    const block = nearestHistoryBlock(link);
-    if (block && block !== link && countJobLinks(block) <= 1) {
-      parts.push(textOf(block));
-      parts.push(...collectFollowingText(block));
-    } else if (link.parentElement && countJobLinks(link.parentElement) <= 1) {
-      parts.push(textOf(link.parentElement));
-      parts.push(...collectFollowingText(link.parentElement));
-    }
-    return cleanText(parts.join(" ")).slice(0, 3200);
-  }
-
-  function findClientHistoryLinks(doc) {
-    const links = jobLinksOf(doc);
-    const historyLinks = [];
-    const seen = new Set();
-
-    for (const link of links) {
-      if (historyLinks.length >= CLIENT_HISTORY_LIMIT) break;
-      if (contextForLink(link) !== "history") continue;
-
-      const url = absoluteUrl(link.getAttribute("href"));
-      const jobId = extractJobIdFromUrl(url);
-      const key = jobId || url || textOf(link);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-
-      CARD_OVERRIDES.set(link, {
-        context: "history",
-        title: textOf(link) || "Untitled job",
-        url,
-        text: historyEntryText(link)
-      });
-      historyLinks.push(link);
-    }
-
-    return historyLinks;
-  }
-
   function jobLinkOf(rootNode) {
     return jobLinksOf(rootNode)[0] || null;
+  }
+
+  function resolveCanonicalJobId(rootNode, url) {
+    const urlId = extractJobIdFromUrl(url);
+    if (urlId && urlId.startsWith("~")) return urlId;
+    const rawAttr =
+      (rootNode &&
+        rootNode.getAttribute &&
+        (rootNode.getAttribute("data-ev-job-uid") ||
+          rootNode.getAttribute("data-job-id"))) ||
+      "";
+    const cleanAttr = cleanText(rawAttr);
+    if (cleanAttr.startsWith("~")) return cleanAttr;
+    if (/^\d{15,}$/.test(cleanAttr)) return `~02${cleanAttr}`;
+    return cleanAttr || urlId;
   }
 
   function commonFields(rootNode, fallbackUrl, textOverride, context) {
@@ -697,10 +612,7 @@
       : { clientAverageHourlyRate: null, clientOpenJobs: null };
 
     return {
-      jobId:
-        rootNode.getAttribute("data-ev-job-uid") ||
-        rootNode.getAttribute("data-job-id") ||
-        extractJobIdFromUrl(url),
+      jobId: resolveCanonicalJobId(rootNode, url),
       url,
       description: text,
       skills: parseSkills(rootNode),
@@ -742,15 +654,13 @@
   }
 
   function parseJobCard(card) {
-    const override = CARD_OVERRIDES.get(card) || {};
-    const context = override.context || detectJobCardContext(card);
+    const context = detectJobCardContext(card);
     const title =
-      override.title ||
       firstText(card, titleSelectorsForContext(context)) ||
       textOf(jobLinkOf(card)) ||
       "Untitled job";
     return {
-      ...commonFields(card, override.url || "", override.text, context),
+      ...commonFields(card, "", "", context),
       title,
       source: "list",
       context
@@ -784,7 +694,8 @@
     }
     if (node.closest(".uwe-sidebar, .uwe-card-panel, .uwe-badge")) return 0;
     const text = textOf(node);
-    if (text.length < 240 || text.length > 30000) return 0;
+    if (text.length < 240 || text.length > 120000) return 0;
+    if (!/\b(Summary|Job Description)\b/i.test(text)) return 0;
 
     let score = 0;
     if (/^(Summary|Job Description)\b/i.test(text)) score += 4;
@@ -970,21 +881,65 @@
     return doc && doc.location && doc.location.href ? doc.location.href : "";
   }
 
-  function findJobCards(doc) {
-    const historyLinks = findClientHistoryLinks(doc);
-    const links = jobLinksOf(doc);
-    const cards = [...historyLinks];
-    const seen = new Set(historyLinks);
-    links.forEach((link) => {
-      if (seen.has(link) || link.closest(".uwe-card-panel, .uwe-sidebar")) return;
-      if (contextForLink(link) === "history") return;
-      const card = link.closest(
-        "[data-test='job-tile'], [data-test*='job-tile'], [data-ev-job-uid], article, section, .up-card, .air3-card"
+  function isListEligibleUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return true;
+    try {
+      const parsed = new URL(raw, "https://www.upwork.com/");
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
+      if (!/(?:^|\.)upwork\.com$/i.test(parsed.hostname)) return true;
+      if (/\.html$/i.test(parsed.pathname)) return true;
+      return /^\/(?:nx\/find-work(?:\/|$)|nx\/search\/jobs(?:\/|$)|ab\/find-work(?:\/|$)|ab\/jobs\/search(?:\/|$)|freelance-jobs(?:\/|$)|o\/jobs\/browse(?:\/|$))/i.test(
+        parsed.pathname
       );
-      if (!card || seen.has(card)) return;
-      if (detectJobCardContext(card) === "history" && countJobLinks(card) > 1) {
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function resolveJobTileContainer(link) {
+    const parent = link && link.parentElement;
+    if (!parent || !parent.closest) return null;
+    return (
+      parent.closest(
+        "[data-test='JobTile'], [data-test='job-tile'], .job-tile, section.air3-card-hover, article"
+      ) ||
+      parent.closest(
+        "section.air3-card-section, section[data-ev-job-uid]"
+      )
+    );
+  }
+
+  function countDistinctJobCiphers(node) {
+    const ids = new Set();
+    jobLinksOf(node).forEach((link) => {
+      const id = extractJobIdFromUrl(link.getAttribute("href"));
+      if (id) ids.add(id);
+    });
+    return ids.size;
+  }
+
+  function findJobCards(doc) {
+    const currentUrl = documentUrl(doc);
+    if (!isListEligibleUrl(currentUrl)) return [];
+    const detailContainer = explicitDetailRootNode(doc);
+    const links = jobLinksOf(doc);
+    const cards = [];
+    const seen = new Set();
+    links.forEach((link) => {
+      if (link.closest(".uwe-card-panel, .uwe-sidebar, .air3-slider, .air3-slider-job-details, [data-test='job-details']")) {
         return;
       }
+      if (detailContainer && detailContainer.contains && detailContainer.contains(link)) {
+        return;
+      }
+      const card = resolveJobTileContainer(link);
+      if (!card || seen.has(card)) return;
+      if (detailContainer && (card === detailContainer || (card.contains && card.contains(detailContainer)))) {
+        return;
+      }
+      if (detectJobCardContext(card) !== "job") return;
+      if (countDistinctJobCiphers(card) > 1) return;
       const text = textOf(card);
       if (text.length < 80) return;
       seen.add(card);
@@ -1115,6 +1070,7 @@
     mergeJobSignals,
     findDetailRootNode,
     findJobCards,
+    isListEligibleUrl,
     isDetailLikeUrl,
     isSearchListUrl,
     isLikelyDetailPage,

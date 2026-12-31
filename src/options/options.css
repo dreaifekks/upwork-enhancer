@@ -184,6 +184,13 @@ textarea {
   line-height: 1.4;
 }
 
+input[type="number"],
+#profileMeta,
+#status,
+.inline-status {
+  font-variant-numeric: tabular-nums;
+}
+
 input,
 select {
   min-height: 38px;

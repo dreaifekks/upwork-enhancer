@@ -231,7 +231,15 @@ test("boostBadge prioritizes detail cache intelligence over list cache", () => {
   });
   assert.match(listHtml, /data-uwe-min-boost="13"/);
   assert.match(listHtml, /uwe-badge--boost-prime/);
-  assert.match(listHtml, /⚡ ≥13c Slot #4/);
+  assert.match(listHtml, /Boost <b class="uwe-num">≥13<\/b> Connects/);
+  assert.equal(
+    contentScript.boostBadge("~021111111", { ...listJob, context: "history" }, listRes, {
+      settings,
+      t,
+      boostLoader: h.loader
+    }),
+    ""
+  );
 
   // Once detail cache reveals 3 active interviews, boostBadge(jobId) resolves detail cache -> 0c Organic.
   const detailJob = { ...listJob, source: "detail", lastViewedHours: 3, interviewCount: 3 };
@@ -244,7 +252,7 @@ test("boostBadge prioritizes detail cache intelligence over list cache", () => {
   });
   assert.match(detailHtml, /data-uwe-min-boost="0"/);
   assert.doesNotMatch(detailHtml, /uwe-badge--boost-prime/);
-  assert.match(detailHtml, /0c Organic/);
+  assert.match(detailHtml, />No Boost<\/strong>/);
 });
 
 test("cardSignature tracks tail updates beyond 1200 chars and SPA uid swaps while ignoring panel UI", () => {
@@ -269,7 +277,7 @@ test("cardSignature tracks tail updates beyond 1200 chars and SPA uid swaps whil
   };
 
   const base = contentScript.cardSignature(makeCard("~021111111", "$25K spent", "Boost …"));
-  const panelOnly = contentScript.cardSignature(makeCard("~021111111", "$25K spent", "Boost ⚡ 1c Top-4"));
+  const panelOnly = contentScript.cardSignature(makeCard("~021111111", "$25K spent", "Boost 1c Top-4"));
   const tailChanged = contentScript.cardSignature(makeCard("~021111111", "$80K spent", "Boost …"));
   const uidSwapped = contentScript.cardSignature(makeCard("~022222222", "$25K spent", "Boost …"));
 

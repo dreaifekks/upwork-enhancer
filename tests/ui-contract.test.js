@@ -327,13 +327,22 @@ test("job card strip leads with one verdict and flags only what needs attention"
     t,
     localize,
     settings: defaultSettings.DEFAULT_SETTINGS,
-    boostBadgeHtml: ""
+    boostBadgeHtml: '<span data-uwe-boost class="uwe-badge uwe-badge--boost uwe-badge--boost-prime"><span>Boost</span><strong><span class="uwe-seg"><b class="uwe-num">1c</b> Top-4</span></strong></span>'
   });
 
   assert.equal(contentHelpers.contextBadge(strongJob, t), "");
   assert.match(strongHtml, /uwe-badge--verdict/);
   assert.doesNotMatch(strongHtml, /uwe-badge--overall/);
   assert.equal((strongHtml.match(/uwe-badge--verdict/g) || []).length, 1);
+
+  // Two-tier segmented HUD hierarchy: Verdict -> Client | Market -> Boost on Row 1, sub-scores in .uwe-card-panel__sub.
+  const verdictIdx = strongHtml.indexOf("uwe-badge--verdict");
+  const numsIdx = strongHtml.indexOf("data-uwe-client-nums");
+  const boostIdx = strongHtml.indexOf("data-uwe-boost");
+  const subIdx = strongHtml.indexOf("uwe-card-panel__sub");
+  const metricIdx = strongHtml.indexOf("uwe-badge--metric");
+  assert.ok(verdictIdx >= 0 && verdictIdx < numsIdx);
+  assert.ok(numsIdx < boostIdx && boostIdx < subIdx && subIdx < metricIdx);
 
   const historyBadge = contentHelpers.contextBadge(
     { context: "history", title: "Previous project" },
@@ -381,7 +390,15 @@ test("recommended actions share one accent at graded strength and inherit typefa
   ["watch", "maybe"].forEach((action) => {
     assert.match(verdictTone(action), /--uwe-tone-on-solid:\s*var\(--uwe-ink\)/);
   });
-  assert.doesNotMatch(css, /tabular-nums/);
+  const popupCss = readFileSync("src/popup/popup.css", "utf8");
+  const optionsCss = readFileSync("src/options/options.css", "utf8");
+  assert.match(css, /font-variant-numeric:\s*tabular-nums/);
+  assert.match(popupCss, /font-variant-numeric:\s*tabular-nums/);
+  assert.match(optionsCss, /font-variant-numeric:\s*tabular-nums/);
+  assert.match(css, /\.uwe-breakdown__figure\s*\{[^}]*letter-spacing:\s*-0\.02em/);
+  assert.match(css, /\.uwe-client-intel__meta\s*\{[^}]*white-space:\s*normal/);
+  assert.doesNotMatch(css, /\.uwe-client-intel__meta\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.doesNotMatch(css, /border-top:/);
   assert.doesNotMatch(css, /--uwe-info-/);
   assert.doesNotMatch(css, /--uwe-warn-solid/);
   assert.match(css, /font-family:\s*inherit/);
@@ -420,6 +437,31 @@ test("detail review header, narrow width toggle, and score-tip clamping", () => 
   assert.match(html, /class="uwe-sidebar__compact"/);
   assert.match(html, /data-uwe-toggle-label/);
   assert.match(html, /class="uwe-reasons"/);
+
+  // When boostTactic is rendered in .uwe-client-intel, expanded body suppresses duplicate .uwe-sidebar__boost
+  // while keeping compact header [data-uwe-boost] and attaching Top-4 bid tooltip to the Boost & review card.
+  const clientSignals = require("../src/scoring/clientSignals.js");
+  const boostState = {
+    status: "done",
+    bids: [{ amount: 24 }, { amount: 20 }, { amount: 16 }, { amount: 12 }]
+  };
+  const boostTactic = clientSignals.evaluateBoostTactic(
+    { source: "detail", lastViewedHours: 2, inviteCount: 1, interviewCount: 0 },
+    result,
+    boostState,
+    defaultSettings.DEFAULT_SETTINGS
+  );
+  const htmlWithTactic = contentHelpers.sidebarTemplate(job, result, "apply", "", "", [], {
+    t,
+    localize,
+    settings: defaultSettings.DEFAULT_SETTINGS,
+    boostBadge: () => '<span data-uwe-boost class="uwe-badge uwe-badge--boost"><span>Boost</span><strong><span class="uwe-seg"><b class="uwe-num">≥13c</b> Slot #4</span></strong></span>',
+    boostTactic
+  });
+  assert.doesNotMatch(htmlWithTactic, /uwe-sidebar__boost/);
+  assert.equal((htmlWithTactic.match(/data-uwe-boost/g) || []).length, 1);
+  assert.match(htmlWithTactic, /data-uwe-intel="boost"/);
+  assert.match(htmlWithTactic, /24 \/ 20 \/ 16 \/ 12 Connects/);
 
   const narrowSidebar = makeStubElement({
     classes: ["uwe-sidebar"],
@@ -673,4 +715,147 @@ test("detail score cache, draft preservation, and stable sidebar signature reuse
     contentDetailPanel.isSidebarSignatureReusable("sig-2", "sig-1", sidebar),
     false
   );
+});
+
+test("markNumbers highlights numeric figures and parser guards list/detail injection boundaries", () => {
+  const clientSignals = require("../src/scoring/clientSignals.js");
+  const tEn = makeTranslator("en");
+
+  // 1. Number-vs-label highlighting across EN and ZH without marking ordinal labels (Top-4, 4th, #4, 占前4)
+  assert.equal(
+    contentHelpers.markNumbers("$20k+ · 72% hire"),
+    '<span class="uwe-seg"><b class="uwe-num">$20k+</b></span><span class="uwe-sep" aria-hidden="true"> · </span><span class="uwe-seg"><b class="uwe-num">72%</b> hire</span>'
+  );
+  assert.equal(
+    contentHelpers.markNumbers("Proposals <5 · $45-$70/h"),
+    '<span class="uwe-seg">Proposals <b class="uwe-num">&lt;5</b></span><span class="uwe-sep" aria-hidden="true"> · </span><span class="uwe-seg"><b class="uwe-num">$45-$70/h</b></span>'
+  );
+  assert.equal(
+    contentHelpers.markNumbers("1c Top-4 · now 8/4"),
+    '<span class="uwe-seg"><b class="uwe-num">1c</b> Top-4</span><span class="uwe-sep" aria-hidden="true"> · </span><span class="uwe-seg">now <b class="uwe-num">8/4</b></span>'
+  );
+  assert.equal(
+    contentHelpers.markNumbers("Boost +1 Connect"),
+    '<span class="uwe-seg">Boost <b class="uwe-num">+1</b> Connect</span>'
+  );
+  assert.equal(
+    contentHelpers.markNumbers("Boost ≥13 Connects"),
+    '<span class="uwe-seg">Boost <b class="uwe-num">≥13</b> Connects</span>'
+  );
+  assert.equal(
+    contentHelpers.markNumbers("0c Organic (#4:25c)"),
+    '<span class="uwe-seg"><b class="uwe-num">0c</b> Organic (#4:<b class="uwe-num">25c</b>)</span>'
+  );
+  assert.equal(
+    contentHelpers.markNumbers("1c 占前4 · 现 8/4"),
+    '<span class="uwe-seg"><b class="uwe-num">1c</b> 占前4</span><span class="uwe-sep" aria-hidden="true"> · </span><span class="uwe-seg">现 <b class="uwe-num">8/4</b></span>'
+  );
+
+  // 2. "Proposals: Fewer than 5" support in parser and hard-number capsule
+  const fewerParsed = upworkParser.parseProposalSignal("Posted 2 hours ago • Proposals: Fewer than 5");
+  assert.equal(fewerParsed.count, 4);
+  assert.equal(fewerParsed.bucket, "low");
+  assert.equal(
+    clientSignals.buildListHardNumbers({ proposalCountLabel: "Fewer than 5", hourlyMin: 40, hourlyMax: 60 }, {}, {}, tEn)[0].text,
+    "$40-$60/h · <5 proposals"
+  );
+
+  // 3. Route whitelist blocks Proposals, standalone Job Detail, Contracts, and Profile pages
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/nx/find-work/best-matches"), true);
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/nx/search/jobs/?q=typescript"), true);
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/nx/search/jobs/saved"), true);
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/nx/proposals"), false);
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/nx/proposals/2136042824627888129"), false);
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/jobs/~022138477840175664846"), false);
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/nx/wm/freelancer/home"), false);
+  assert.equal(upworkParser.isListEligibleUrl("https://www.upwork.com/freelancers/~01819ae594a03491cb"), false);
+
+  // 4. Search/Saved card with data-ev-job-uid on <a> inside <h2> inside <div data-test="JobTileHeader">
+  // climbs past JobTileHeader to <article data-test="JobTile"> and keeps ~02 cipher.
+  const article = makeStubElement({
+    tagName: "ARTICLE",
+    classes: ["job-tile", "air3-card-list"],
+    attrs: { "data-test": "JobTile", "data-ev-job-uid": "2137864199013338830" },
+    textContent:
+      "Senior TypeScript Engineer Needed for Chrome Extension Automation Platform. Hourly: $50-$75. Proposals: Fewer than 5. Payment verified. $40K+ spent."
+  });
+  const tileHeader = makeStubElement({
+    tagName: "DIV",
+    parentElement: article,
+    classes: ["job-tile-header-line-height"],
+    attrs: { "data-test": "JobTileHeader" },
+    textContent:
+      "Senior TypeScript Engineer Needed for Chrome Extension Automation Platform — long header text exceeding eighty chars"
+  });
+  const h2 = makeStubElement({
+    tagName: "H2",
+    parentElement: tileHeader,
+    classes: ["job-tile-title"],
+    textContent: "Senior TypeScript Engineer Needed for Chrome Extension Automation Platform"
+  });
+  const link = makeStubElement({
+    tagName: "A",
+    parentElement: h2,
+    attrs: {
+      href: "/jobs/Senior-TypeScript-Engineer_~022137864199013338830/",
+      "data-ev-job-uid": "2137864199013338830"
+    },
+    textContent: "Senior TypeScript Engineer Needed for Chrome Extension Automation Platform",
+    matches: (sel) => sel === "a[href]",
+    closest: () => null
+  });
+  h2.closest = (sel) => {
+    if (sel.includes("[data-test*='JobTile']") || sel.includes("[data-test*='job-tile']")) {
+      return tileHeader;
+    }
+    return sel.includes("[data-test='JobTile']") || sel.includes(".job-tile") || sel.includes("article")
+      ? article
+      : null;
+  };
+  article.querySelector = (sel) => (sel.includes("h2") ? h2 : null);
+  article.querySelectorAll = (sel) => (sel === "a[href]" ? [link] : []);
+  const searchDoc = {
+    location: { href: "https://www.upwork.com/nx/search/jobs/?q=typescript" },
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "a[href]" ? [link] : []),
+    body: article
+  };
+  const cards = upworkParser.findJobCards(searchDoc);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0], article);
+  assert.equal(upworkParser.parseJobCard(article).jobId, "~022137864199013338830");
+
+  // 5. Standalone detail page with 50 client history items (>35k chars) ignores summary-less <aside>
+  const longHistory = "5.0 stars. Reliable engineering delivery and clear communication. ".repeat(600);
+  const jobLinkInput = makeStubElement({
+    tagName: "INPUT",
+    value: "https://www.upwork.com/jobs/~022138477840175664846",
+    closest: () => null
+  });
+  const aside = makeStubElement({
+    tagName: "ASIDE",
+    textContent:
+      "Apply now Send a proposal Job link About the client Payment verified $145K total spent 76% hire rate 42 reviews",
+    closest: () => null,
+    querySelectorAll: () => []
+  });
+  const mainRoot = makeStubElement({
+    tagName: "MAIN",
+    textContent: `Grok AI Integration Summary Need TypeScript automation and CRM integration. Activity on this job Proposals: 10 to 15 About the client Payment verified $145K total spent ${longHistory}`,
+    closest: () => null,
+    querySelectorAll: (sel) => (sel.includes("h4") ? [makeStubElement({ tagName: "H4", textContent: "Grok AI Integration", closest: () => null })] : [])
+  });
+  jobLinkInput.parentElement = aside;
+  aside.parentElement = mainRoot;
+  const standaloneDoc = {
+    location: { href: "https://www.upwork.com/jobs/~022138477840175664846" },
+    title: "Grok AI Integration - Upwork",
+    body: makeStubElement({ tagName: "BODY" }),
+    querySelector: (sel) => (sel === "main" ? mainRoot : null),
+    querySelectorAll: (sel) => (sel.includes("input") ? [jobLinkInput] : [])
+  };
+  jobLinkInput.ownerDocument = standaloneDoc;
+  mainRoot.ownerDocument = standaloneDoc;
+  aside.ownerDocument = standaloneDoc;
+  assert.equal(upworkParser.findDetailRootNode(standaloneDoc), mainRoot);
 });

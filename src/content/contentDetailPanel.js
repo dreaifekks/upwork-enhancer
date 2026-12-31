@@ -103,6 +103,19 @@
       );
     }
 
+    if (!providedRoot && doc) {
+      const fallbackRoot = (doc.querySelector && doc.querySelector("main")) || doc.body;
+      const docUrl = (doc.location && doc.location.href) || (typeof window !== "undefined" && window.location && window.location.href) || "";
+      if (
+        fallbackRoot &&
+        fallbackRoot !== rootNode &&
+        namespace.isDetailLikeUrl &&
+        namespace.isDetailLikeUrl(docUrl)
+      ) {
+        return findInlineReviewAnchor(doc, fallbackRoot);
+      }
+    }
+
     return null;
   }
 
