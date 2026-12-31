@@ -1,11 +1,11 @@
 # Chrome Web Store Release Checklist
 
-## Prepared update: 0.2.2 (2026-12-29)
+## Prepared update: 0.2.3 (2026-12-31)
 
-- Upload packages: `dist/chrome/upwork-enhancer-v0.2.2.zip` and `dist/safari/upwork-enhancer-safari-webextension-v0.2.2.zip` (attached to GitHub release `v0.2.2`). Modularizes background service worker, content injection/parser, and shared tag editor modules, adds mechanical privacy/test-health/attribution CI gates, and keeps runtime behavior and permissions unchanged from `0.2.1`.
-- Validation: 75 tests passed (68 unit/contract tests plus 7 local headless Chrome rendered-fixture smoke tests), 0 failures.
+- Upload packages: `dist/chrome/upwork-enhancer-v0.2.3.zip` and `dist/safari/upwork-enhancer-safari-webextension-v0.2.3.zip` (attached to GitHub release `v0.2.3` and submitted automatically to Chrome Web Store item `hbllclpgdhoenkgpmmlmmemcbljjoodc` via GitHub OIDC Workload Identity Federation). Refines two-tier job card strip typography and native Air 3.0 palette, eliminates border dividers in the detail review panel, tightens list/detail DOM injection boundaries across Search/Saved/Proposals/standalone job pages, and adds automated Chrome Web Store API v2 publishing.
+- Validation: 102 tests passed (91 unit/contract tests plus 11 local headless Chrome rendered-fixture smoke tests), 0 failures.
 - Permissions are unchanged from 0.1.21: `storage`, `activeTab`, Upwork host permissions, and optional host permissions for the user's AI endpoint. The update should not trigger a new permission warning for existing users.
-- New in 0.2.0–0.2.2: boosted bids on job cards and in the review panel (retained across cache refresh), remembered Find Work filters, a model list fetched from the AI endpoint, collapsible AI results, smoother AI streaming, settings fixes, and modularized background/content architecture.
+- New in 0.2.0–0.2.3: boosted bids on job cards and in the review panel (retained across cache refresh), native Air 3.0 two-tier card strip with tabular numerals, remembered Find Work filters, a model list fetched from the AI endpoint, collapsible AI results, smoother AI streaming, settings fixes, modularized background/content architecture, and keyless Chrome Web Store CI publishing.
 
 ### Remote code: decide before submitting
 
@@ -154,12 +154,12 @@ Practical capture notes:
 3. Tag with the same version, prefixed with `v`.
 
 ```bash
-git tag -a v0.2.2 -m "Release v0.2.2"
+git tag -a v0.2.3 -m "Release v0.2.3"
 git push origin master
-git push origin v0.2.2
+git push origin v0.2.3
 ```
 
-The GitHub Actions workflow validates, tests, packages Chrome and Safari zips, uploads workflow artifacts, and attaches both zips to the GitHub Release for that tag.
+The GitHub Actions workflow (`package-extension.yml`) validates version parity across `manifest.json`, `package.json`, and `CONTENT_SCRIPT_VERSION`, runs all governance/unit checks, packages Chrome and Safari zips, attaches both zips to the GitHub Release, and—when `CWS_PUBLISHER_ID`, `CWS_SERVICE_ACCOUNT`, and `CWS_WIF_PROVIDER` repository secrets are set—authenticates via Google Cloud Workload Identity Federation (`google-github-actions/auth@v3`) and submits the Chrome zip to the Chrome Web Store via API v2 (`scripts/publish-chrome-store.mjs`).
 
 ## Official References
 

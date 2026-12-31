@@ -1,5 +1,5 @@
 (function attachContentScript(root) {
-  const CONTENT_SCRIPT_VERSION = "0.2.2";
+  const CONTENT_SCRIPT_VERSION = "0.2.3";
   const UWE = root.UpworkEnhancer || {};
   const hasDom = typeof document !== "undefined" && typeof window !== "undefined";
   const runtime =
